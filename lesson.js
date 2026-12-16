@@ -4,6 +4,17 @@ const session = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
 const profile = { session, takes: {} };
 let lines = {}, ctx, stream, streamId, speaking, gate = 0.01;
 
+// The one line that says what is happening: '', 'recording' or 'busy' (with seconds elapsed once it drags).
+let ticker;
+function status(text, mode = '') {
+  clearInterval(ticker);
+  const el = $('status'), start = Date.now();
+  el.textContent = text; el.className = mode;
+  if (mode === 'busy') ticker = setInterval(() => {
+    const s = Math.round((Date.now() - start) / 1000);
+    if (s >= 3) el.textContent = `${text} ${s} s`;
+  }, 1000);
+}
 const post = async (path, body) => {
   const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session, ...body }) });
   const j = await r.json().catch(() => ({}));
@@ -20,7 +31,7 @@ async function play(url) {
 }
 function show(id, step, title) {
   $('step').textContent = step; $('title').textContent = title;
-  $('say').textContent = lines[id]; $('big').textContent = ''; $('status').textContent = '';
+  $('say').textContent = lines[id]; $('big').textContent = ''; status('');
   draw([]); play(`audio/${id}.m4a`);
 }
 // Waits for one of the buttons; resolves with its label.
@@ -62,12 +73,16 @@ async function record(seconds, target) {
     let m = f ? toMidi(f) : null;
     if (m !== null && target !== undefined) m -= 12 * Math.round((m - target) / 12);
     live.push(m); draw(live, target);
-    $('status').textContent = m === null ? 'Listening…' : `Listening… ${noteName(m)}`;
+    const left = Math.max(0, Math.ceil(seconds - (Date.now() - began) / 1000));
+    status(`Recording, ${left} s left${m === null ? '' : ` (${noteName(m)})`}`, 'recording');
   };
+  const began = Date.now();
+  status(`Recording, ${seconds} s left`, 'recording');
   src.connect(node); node.connect(ctx.destination);
   let timer;
-  await Promise.race([choose('Stop'), new Promise(r => timer = setTimeout(r, seconds * 1000))]);
-  clearTimeout(timer); node.disconnect(); src.disconnect(); $('buttons').replaceChildren(); $('status').textContent = '';
+  await Promise.race([choose("I'm done"), new Promise(r => timer = setTimeout(r, seconds * 1000))]);
+  clearTimeout(timer); node.disconnect(); src.disconnect(); $('buttons').replaceChildren(); status('Working it out…', 'busy');
+  await new Promise(r => setTimeout(r, 50)); // let that paint before the analysis
   const samples = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
   let o = 0; for (const c of chunks) { samples.set(c, o); o += c.length; }
   return samples;
@@ -85,7 +100,7 @@ const base64 = blob => new Promise(r => { const f = new FileReader(); f.onload =
 async function save(name, samples, data) {
   profile.takes[name] = data;
   try { await post('/take', { name, audio: await base64(wav(samples, ctx.sampleRate)), profile }); }
-  catch (e) { $('status').textContent = 'Could not save this take: ' + e.message; }
+  catch (e) { status('Could not save this take: ' + e.message); }
 }
 // One recorded step, repeated until it yields a result the singer is happy to keep.
 async function take({ name, seconds, target, analyse, describe, reference }) {
@@ -93,14 +108,14 @@ async function take({ name, seconds, target, analyse, describe, reference }) {
     const hear = reference !== undefined;
     if (await choose(hear ? 'Hear the note, then sing' : 'Record', 'Skip') === 'Skip') return null;
     if (hear) { // recording starts after the note ends, so it can't leak into the take
-      speaking?.stop(); tone(reference, 1.8); $('status').textContent = 'Listen…';
+      speaking?.stop(); tone(reference, 1.8); status('Listen to the note…', 'busy');
       await new Promise(r => setTimeout(r, 2000));
     }
     const samples = await record(seconds, target);
     const result = analyse(samples);
-    if (!result) { $('status').textContent = "I didn't get enough sound. Try again, a little closer to the mic."; continue; }
-    $('status').textContent = describe(result);
-    if (await choose('Next', 'Do it again') === 'Next') { await save(name, samples, result); return result; }
+    if (!result) { status("I didn't get enough sound. Try again, a little closer to the mic."); continue; }
+    status('✓ ' + describe(result));
+    if (await choose('Next', 'Do it again') === 'Next') { status('Saving…', 'busy'); await save(name, samples, result); return result; }
   }
 }
 function tone(midi, seconds) {
@@ -133,7 +148,8 @@ async function lesson() {
 
   show('speak', 'Step 2 of 5', 'Speaking voice');
   const speech = await take({ name: 'speaking', seconds: 8,
-    analyse: s => { const e = pitched(s); return e && { note: e.middle, rms: level(s) }; },
+    // speech slides between notes, so take any voiced frames rather than held ones
+    analyse: s => { const v = midiTrack(s, ctx.sampleRate, gate).filter(m => m !== null); return v.length < 6 ? null : { note: median(v), rms: level(s) }; },
     describe: r => `You speak around ${noteName(r.note)}.` });
   if (speech) profile.speaking_note = speech.note;
 
@@ -158,7 +174,7 @@ async function lesson() {
   const notes = practiceNotes(low, high);
   for (const [i, note] of notes.entries()) {
     $('step').textContent = `Step 4 of 5: note ${i + 1} of ${notes.length}`;
-    $('big').textContent = noteName(note); $('status').textContent = ''; draw([], note);
+    $('big').textContent = noteName(note); status(''); draw([], note);
     const r = await take({ name: `match-${i + 1}`, seconds: 5, target: note, reference: note,
       analyse: s => matchScore(midiTrack(s, ctx.sampleRate, gate), note),
       describe: r => `${Math.abs(r.median_cents_off) <= 15 ? 'Right on it' : `${Math.abs(r.median_cents_off)} cents ${r.median_cents_off < 0 ? 'flat' : 'sharp'}`}` +
@@ -178,10 +194,10 @@ async function lesson() {
   show('done', 'All done', 'What we found');
   report();
   if (Object.keys(tones).length === 3) {
-    $('status').textContent = 'Testing whether the models can hear your tone…';
+    status('The models are listening to your three takes…', 'busy');
     try { profile.tone_test = (await post('/tone', {})).results; } catch (e) { profile.tone_test = [{ model: 'all', error: e.message }]; }
   }
-  $('status').textContent = 'Asking your teacher…';
+  status('Your teacher is thinking…', 'busy');
   try {
     const t = await post('/teacher', { profile });
     profile.teacher = t.text;
@@ -189,7 +205,7 @@ async function lesson() {
     if (t.audio) play(t.audio);
   } catch (e) { report(); $('report').prepend(Object.assign(document.createElement('p'), { textContent: 'The teacher is unavailable: ' + e.message })); }
   await post('/take', { name: 'profile', profile }).catch(() => {});
-  $('status').textContent = 'Saved.';
+  status('Saved.');
 }
 function report() {
   const box = $('report'); box.replaceChildren();
@@ -209,4 +225,4 @@ function report() {
     add('p', 'Guessing gets 1 of 3 on average, so one run does not prove much.');
   }
 }
-lesson().catch(e => { $('status').textContent = 'Something went wrong: ' + e.message; });
+lesson().catch(e => { status('Something went wrong: ' + e.message); });
