@@ -27,3 +27,18 @@ for (const [lo, hi] of [[43, 64], [55, 57]]) {
   assert(n.every(x => x >= lo - 1 && x <= hi + 1), n.join());
 }
 console.log('calibration maths ok');
+
+const { LEVELS, centsFrom, holdTracker, findNotes, guidePoints, memoryPoints } = require('./pitch.js');
+assert.strictEqual(centsFrom(51.2, 63), 20);
+assert.strictEqual(centsFrom(62.9, 63), -10);
+const run = (offs) => { const t = holdTracker(LEVELS[0]); return offs.map(o => t(o, 0.05)); };
+assert(run(Array(21).fill(10)).at(-1).landed);
+assert(!run(Array(19).fill(10)).at(-1).landed);
+assert(!run(Array(100).fill(80)).some(x => x.landed));
+assert(!run(Array(100).fill(null)).some(x => x.landed));
+assert(run([...Array(12).fill(0), 200, 200, 200, ...Array(14).fill(0)]).at(-1).landed, 'a short slip is forgiven');
+assert.strictEqual(findNotes(50.7)[0], 51);
+assert.strictEqual(guidePoints(1), 100); assert.strictEqual(guidePoints(30), 50);
+assert.strictEqual(memoryPoints({ median_cents_off: -30 }), 70);
+assert.strictEqual(memoryPoints({ median_cents_off: 200 }), 0);
+console.log('lesson 2 rules ok');

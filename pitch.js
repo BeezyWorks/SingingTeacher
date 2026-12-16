@@ -85,4 +85,25 @@ function practiceNotes(low, high, count = 8) {
   const n = Array.from({ length: count }, (_, i) => Math.round(a + (b - a) * i / (count - 1)));
   return n.map((_, i) => n[(i * 3 + Math.floor(count / 2)) % count]);
 }
-if (typeof module !== 'undefined') module.exports = { yin, measure, midiTrack, extent, matchScore, practiceNotes, noteName, toMidi, toHz, median, rmsOf };
+// Lesson 2: how close, and for how long, counts as having landed on a note.
+const LEVELS = [{ cents: 50, hold: 1 }, { cents: 35, hold: 1.5 }, { cents: 25, hold: 2 }];
+// Signed cents from the target, counting any octave as the same note.
+const centsFrom = (midi, target) => Math.round((midi - target - 12 * Math.round((midi - target) / 12)) * 100);
+function holdTracker({ cents, hold }) {
+  const recent = [];
+  let held = 0, elapsed = 0;
+  return (off, seconds) => { // off: cents from target, or null for silence
+    elapsed += seconds;
+    recent.push(off); if (recent.length > 3) recent.shift();
+    const v = recent.filter(x => x !== null);
+    const smooth = off === null || !v.length ? null : median(v);
+    if (smooth !== null && Math.abs(smooth) <= cents) held += seconds;
+    else held = Math.max(0, held - 2 * seconds); // a brief slip costs some progress, not all of it
+    return { off: smooth, progress: Math.min(1, held / hold), landed: held >= hold, elapsed };
+  };
+}
+// Eight notes, starting on the comfortable one and working outwards.
+const findNotes = home => [0, 2, -2, 4, -4, 5, -5, 7].map(d => Math.round(home) + d);
+const guidePoints = seconds => Math.round(Math.max(50, 100 - 5 * Math.max(0, seconds - 2)));
+const memoryPoints = score => Math.max(0, 100 - Math.abs(score.median_cents_off));
+if (typeof module !== 'undefined') module.exports = { yin, measure, midiTrack, extent, matchScore, practiceNotes, noteName, toMidi, toHz, median, rmsOf, LEVELS, centsFrom, holdTracker, findNotes, guidePoints, memoryPoints };

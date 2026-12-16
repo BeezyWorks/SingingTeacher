@@ -5,15 +5,17 @@ Pitch is measured by code in the browser; models are there to teach, not to be t
 
 ## So far
 
-- **Lesson 1** (`/`): a calibration lesson. It measures the room and mic, your speaking and comfortable notes and range,
+- **Lesson 1** (`/lesson1.html`): a calibration lesson. It measures the room and mic, your speaking and comfortable notes and range,
   runs eight pitch-matching notes, and tests blind whether audio models can tell an ordinary, breathy and tight voice apart.
+- **Lesson 2** (`/lesson2.html`): find the note. Sing with a guide tone until you land on it, then from memory,
+  with points, a streak and three levels of strictness.
 - **Hearing test** (`/test.html`): how well models judge one sung note, with and without the measured pitch.
 
 ## Run it
 
 1. `cp .env.example .env` and add your OpenRouter key.
 2. For the spoken teacher (Kokoro, on your own machine; macOS, Node 20+): `cd tts && npm install`.
-   After editing `lesson.json`, run `node speak.mjs lessons` there to re-record the lines.
+   After editing `lesson.json`, delete that line's file in `audio/` and run `node speak.mjs lessons` there.
 3. `python3 server.py`, then open http://localhost:8765 and allow the microphone.
 
 Recordings and results are saved in `results/`, which is not committed. `node test_pitch.js` checks the pitch maths.

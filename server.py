@@ -10,7 +10,9 @@ ROOT = Path(__file__).parent
 MODELS = ["openai/gpt-6.3-astra", "google/gemini-4-neon", "google/gemini-3.8-flash"]
 HTML = "text/html; charset=utf-8"
 FILES = {"/": ("index.html", HTML), "/index.html": ("index.html", HTML), "/test.html": ("test.html", HTML),
-         "/pitch.js": ("pitch.js", "text/javascript"), "/lesson.js": ("lesson.js", "text/javascript"),
+         "/lesson1.html": ("lesson1.html", HTML), "/lesson2.html": ("lesson2.html", HTML),
+         "/pitch.js": ("pitch.js", "text/javascript"), "/common.js": ("common.js", "text/javascript"),
+         "/lesson.js": ("lesson.js", "text/javascript"), "/find.js": ("find.js", "text/javascript"),
          "/lesson.json": ("lesson.json", "application/json")}
 TEACHER = MODELS[0]
 PORT = 8765
@@ -95,13 +97,34 @@ def speak(text, out):
                            input=text.encode(), capture_output=True, timeout=120)
     return r.returncode == 0 and out.exists()
 
+def progress():
+    """Where the student is: lesson 2 level and history, plus the comfortable note found in lesson 1."""
+    path = ROOT / "results" / "progress.json"
+    state = json.loads(path.read_text()) if path.exists() else {"level": 0, "history": []}
+    for p in sorted((ROOT / "results").glob("lesson-*/profile.json"), reverse=True):
+        note = json.loads(p.read_text()).get("comfortable_note")
+        if note:
+            state["comfortable_note"] = note
+            break
+    return state
+
+NOTES_RULE = (" Note names carry octave numbers (C4 is middle C): quote a note exactly as written or not at all."
+              " The app itself plays every note, so never suggest a piano, tuner or other app.")
+
 def teacher(folder, profile):
-    summary = {k: profile.get(k) for k in ("speaking_note", "comfortable_note", "range", "matches")}
+    summary = {"range": [profile.get("range", {}).get("low_name"), profile.get("range", {}).get("high_name")],
+               "matches": profile.get("matches")}
     prompt = ("You are a warm, direct singing teacher. This was a beginner's first calibration lesson. Their goal is to "
               "sing well enough to harmonize in synagogue, as a good amateur. Notes are MIDI numbers or names. Pitch was "
               "measured by software and is reliable; do not comment on tone, you have not heard it. In under 90 words of "
               "plain spoken English, no lists or markdown: say what their voice range suggests, one thing they did well, "
-              "and the single thing to practise first.\n" + json.dumps(summary))
+              "and the single thing to practise first." + NOTES_RULE + "\n" + json.dumps(summary))
+    if profile.get("lesson") == 2:
+        prompt = ("You are a warm, direct singing teacher. The student is a beginner who wants to harmonize in synagogue. "
+                  "This lesson was 'find the note': for each note they first sang along with a guide tone, then from memory. "
+                  "cents_off is negative when flat. Scores were measured by software; you have not heard the audio. In under "
+                  "70 words of plain spoken English, no lists or markdown: one real strength, then one thing to work on next."
+                  + NOTES_RULE + "\n" + json.dumps({"level": profile.get("level"), "notes": profile.get("notes")}))
     text, usage = chat(TEACHER, prompt)
     (folder / "teacher.json").write_text(json.dumps({"text": text, "usage": usage}, indent=1))
     reply = {"text": text}
@@ -130,13 +153,15 @@ class Handler(BaseHTTPRequestHandler):
             path = ROOT / "audio" / f"{line[1]}.m4a" if line else ROOT / "results" / f"lesson-{said[1]}" / "teacher.wav"
             if path.exists():
                 return self.send(200, path.read_bytes(), "audio/mp4" if line else "audio/wav")
+        if self.local() and self.path == "/progress":
+            return self.send(200, json.dumps(progress()).encode())
         if not self.local() or self.path not in FILES:
             return self.send(404, b"not found", "text/plain")
         name, kind = FILES[self.path]
         self.send(200, (ROOT / name).read_bytes(), kind)
 
     def do_POST(self):
-        routes = {"/judge": self.judge, "/take": self.take, "/tone": self.tone, "/teacher": self.teach}
+        routes = {"/judge": self.judge, "/take": self.take, "/tone": self.tone, "/teacher": self.teach, "/progress": self.advance}
         if not self.local() or self.path not in routes or self.headers.get("Content-Type") != "application/json":
             return self.send(404, b"{}")
         try:
@@ -144,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
             if length > 20_000_000:
                 raise ValueError("too large")
             body = json.loads(self.rfile.read(length))
-            if self.path != "/take" and not key():
+            if self.path not in ("/take", "/progress") and not key():
                 raise ValueError("Add your OpenRouter key to .env")
             self.send(200, json.dumps(routes[self.path](body)).encode())
         except Exception as e:
@@ -157,6 +182,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("bad name")
             (folder / f"{body['name']}.wav").write_bytes(base64.b64decode(body["audio"]))
         (folder / "profile.json").write_text(json.dumps(body["profile"], indent=1))
+        return {}
+
+    def advance(self, body):
+        state = progress()
+        state.pop("comfortable_note", None)
+        state["level"] = int(body["level"])
+        state["history"].append({**body["entry"], "date": time.strftime("%Y-%m-%d %H:%M")})
+        (ROOT / "results").mkdir(exist_ok=True)
+        (ROOT / "results" / "progress.json").write_text(json.dumps(state, indent=1))
         return {}
 
     def tone(self, body):

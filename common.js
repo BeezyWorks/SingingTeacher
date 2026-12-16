@@ -1,0 +1,120 @@
+// Shared by the lessons: talking to the server, sound in and out, and the screen.
+const $ = id => document.getElementById(id);
+const session = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+let lines = {}, ctx, stream, streamId, speaking, gate = 0.01;
+let band = 25; // half-height of the green target band, in cents
+
+// The one line that says what is happening: '', 'recording' or 'busy' (with seconds elapsed once it drags).
+let ticker;
+function status(text, mode = '') {
+  clearInterval(ticker);
+  const el = $('status'), start = Date.now();
+  el.textContent = text; el.className = mode;
+  if (mode === 'busy') ticker = setInterval(() => {
+    const s = Math.round((Date.now() - start) / 1000);
+    if (s >= 3) el.textContent = `${text} ${s} s`;
+  }, 1000);
+}
+const post = async (path, body) => {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session, ...body }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+};
+async function play(url) {
+  speaking?.stop();
+  try {
+    const buffer = await ctx.decodeAudioData(await (await fetch(url)).arrayBuffer());
+    const src = ctx.createBufferSource(); src.buffer = buffer; src.connect(ctx.destination); src.start();
+    speaking = src;
+  } catch { /* the line is on screen as well */ }
+}
+function show(id, step, title) {
+  $('step').textContent = step; $('title').textContent = title;
+  $('say').textContent = lines[id]; $('big').textContent = ''; status('');
+  draw([]); play(`audio/${id}.m4a`);
+}
+// Waits for one of the buttons; resolves with its label.
+const choose = (...labels) => new Promise(resolve => {
+  $('buttons').replaceChildren(...labels.map((label, i) => {
+    const b = document.createElement('button'); b.textContent = label; if (!i) b.className = 'main';
+    b.onclick = () => { $('buttons').replaceChildren(); resolve(label); };
+    return b;
+  }));
+});
+async function microphone() {
+  const id = $('mic').value;
+  if (stream && streamId === id) return;
+  stream?.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: id ? { exact: id } : undefined,
+    echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  streamId = id;
+  if ($('mic').options.length === 1)
+    for (const d of await navigator.mediaDevices.enumerateDevices())
+      if (d.kind === 'audioinput' && d.label) $('mic').add(new Option(d.label, d.deviceId));
+  const builtIn = !id && [...$('mic').options].find(o => /MacBook.*Microphone/i.test(o.text) && !/default/i.test(o.text));
+  if (builtIn) { $('mic').value = builtIn.value; await microphone(); }
+}
+function draw(midis, target) {
+  const g = $('c').getContext('2d'), v = midis.filter(m => m !== null);
+  const centre = target ?? (v.length ? median(v) : 60);
+  g.clearRect(0, 0, 640, 200);
+  if (target !== undefined) { g.fillStyle = '#2a23'; g.fillRect(0, 100 - band / 5, 640, band * 0.4); }
+  g.fillStyle = '#e8720c';
+  midis.forEach((m, i) => m !== null && g.fillRect(i * 640 / Math.max(120, midis.length), Math.max(0, Math.min(195, 100 - (m - centre) * 20)), 5, 5));
+}
+// Records until Stop or the time limit. With a target, the trace is drawn against it in the nearest octave.
+// onFrame(midi, frameSeconds, secondsLeft) may return true to finish early. A blind take shows no pitch.
+async function record(seconds, target, { onFrame, blind } = {}) {
+  speaking?.stop();
+  await microphone();
+  const src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(2048, 1, 1);
+  const chunks = [], live = [];
+  let finish;
+  const early = new Promise(r => finish = r);
+  node.onaudioprocess = e => {
+    const d = e.inputBuffer.getChannelData(0).slice(); chunks.push(d);
+    const f = yin(d, ctx.sampleRate, gate);
+    let m = f ? toMidi(f) : null;
+    if (m !== null && target !== undefined) m -= 12 * Math.round((m - target) / 12);
+    live.push(m); draw(blind ? [] : live, blind ? undefined : target);
+    const left = Math.max(0, Math.ceil(seconds - (Date.now() - began) / 1000));
+    if (onFrame) { if (onFrame(m, d.length / ctx.sampleRate, left)) finish(); }
+    else status(`Recording, ${left} s left${m === null || blind ? '' : ` (${noteName(m)})`}`, 'recording');
+  };
+  const began = Date.now();
+  status(`Recording, ${seconds} s left`, 'recording');
+  src.connect(node); node.connect(ctx.destination);
+  let timer;
+  await Promise.race([choose("I'm done"), early,
+    new Promise(r => timer = setTimeout(r, seconds * 1000))]);
+  clearTimeout(timer); node.disconnect(); src.disconnect(); $('buttons').replaceChildren(); status('Working it out…', 'busy');
+  await new Promise(r => setTimeout(r, 50)); // let that paint before the analysis
+  const samples = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+  let o = 0; for (const c of chunks) { samples.set(c, o); o += c.length; }
+  return samples;
+}
+function wav(s, rate) {
+  const v = new DataView(new ArrayBuffer(44 + s.length * 2));
+  const str = (o, t) => [...t].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + s.length * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, s.length * 2, true);
+  s.forEach((x, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true));
+  return new Blob([v], { type: 'audio/wav' });
+}
+const base64 = blob => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); f.readAsDataURL(blob); });
+// A soft organ-like note. Without a length it holds until the returned function is called.
+function tone(midi, seconds) {
+  const g = ctx.createGain(), t = ctx.currentTime;
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.18, t + 0.05);
+  if (seconds) { g.gain.setValueAtTime(0.18, t + seconds - 0.2); g.gain.linearRampToValueAtTime(0, t + seconds); }
+  g.connect(ctx.destination);
+  const oscillators = [[1, 1], [2, 0.3], [3, 0.15]].map(([n, level]) => {
+    const o = ctx.createOscillator(), h = ctx.createGain();
+    o.frequency.value = n * toHz(midi); h.gain.value = level; o.connect(h).connect(g); o.start(t);
+    if (seconds) o.stop(t + seconds);
+    return o;
+  });
+  return () => { g.gain.setTargetAtTime(0, ctx.currentTime, 0.04); oscillators.forEach(o => o.stop(ctx.currentTime + 0.3)); };
+}
