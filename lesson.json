@@ -1,0 +1,13 @@
+{
+ "welcome": "Welcome. This first lesson is for getting to know each other. I will learn your voice, and we will check that the app hears you properly. It takes about ten minutes. Put your headphones on, and find a quiet spot.",
+ "quiet": "First, the room. Press the button, then stay completely quiet for three seconds.",
+ "speak": "Now say, hello, my name is, and then your name, in your normal speaking voice.",
+ "comfy": "Now sing an easy ah, on whatever note comes out most comfortably. Hold it for a few seconds. There is no wrong note.",
+ "low": "Let's find the bottom of your voice. Start on that comfortable note, and step down slowly, holding each note for a moment. Stop when it gets breathy or croaky. Do not force it.",
+ "high": "Now the top. Start comfortably and step up slowly, holding each note. It is fine to change into a lighter voice. Stop before anything feels strained.",
+ "match": "Now pitch matching. You will hear a note. Listen to all of it, then sing it back on ah and hold it. If it feels high or low, sing it an octave away. That still counts.",
+ "normal": "Last part. I want to find out whether the teacher can hear the sound of your voice. Sing your comfortable note on ah, in your ordinary voice.",
+ "breathy": "Same note, but breathy on purpose. Let lots of air leak out, like a sigh.",
+ "tight": "Same note, but a little tight and pressed, as if lifting something. Gently. Stop if it hurts.",
+ "done": "That is everything. Give me a moment to look at what we found."
+}

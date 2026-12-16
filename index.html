@@ -1,83 +1,28 @@
 <!DOCTYPE html>
-<meta charset="utf-8"><title>Singing teacher: hearing test</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Singing teacher: first lesson</title>
 <style>
-body{font:16px/1.5 system-ui;max-width:760px;margin:32px auto;padding:0 16px}
-button,select,input{font:inherit;padding:6px 12px;margin-right:8px}
-canvas{width:100%;height:220px;border:1px solid #888;border-radius:8px}
+:root{color-scheme:light dark}
+body{font:17px/1.5 system-ui;max-width:640px;margin:24px auto;padding:0 16px}
+button,select{font:inherit;padding:10px 18px;margin:4px 8px 4px 0;border-radius:8px}
+button.main{background:#2563eb;color:#fff;border:0}
+button:disabled{opacity:.4}
+canvas{width:100%;height:200px;border:1px solid #8886;border-radius:8px}
+table{border-collapse:collapse}td,th{padding:4px 10px;border-bottom:1px solid #8884;text-align:left}
+#big{font-size:40px;font-weight:700;min-height:60px}
+#say{min-height:6em}
 pre{white-space:pre-wrap;background:#8881;padding:12px;border-radius:8px}
 </style>
-<h1>Can the teacher hear you?</h1>
-<p>Wear headphones. Pick a note, play it, then record yourself holding "ah" for about 5 seconds.
-Do several takes: one as well as you can, then on purpose flat, sharp, sliding down, breathy, and tight.</p>
-<p>
-<select id="note"></select><button id="play">Play note</button></p>
-<p><input id="intent" placeholder="What you did on purpose (not sent)">
-<button id="rec">Record</button></p>
-<canvas id="c" width="760" height="220"></canvas>
+<p id="step"></p>
+<h1 id="title">Lesson 1: your voice</h1>
+<p id="say">Headphones on. If you use AirPods, set the microphone to the built-in one.</p>
+<div id="big"></div>
+<canvas id="c" width="640" height="200"></canvas>
+<p><label>Microphone <select id="mic"><option value="">Default</option></select></label></p>
+<p id="buttons"></p>
 <p id="status"></p>
-<div id="out"></div>
+<div id="report"></div>
+<p><a href="test.html">Hearing test</a></p>
 <script src="pitch.js"></script>
-<script>
-const $ = id => document.getElementById(id);
-const names = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
-for (let m = 40; m <= 72; m++) $('note').add(new Option(names[m % 12] + (Math.floor(m / 12) - 1), 440 * 2 ** ((m - 69) / 12)));
-$('note').selectedIndex = 8; // C3
-let ctx, session;
-const audio = () => ctx || (ctx = new AudioContext());
-$('play').onclick = () => {
-  const a = audio(), o = a.createOscillator(), g = a.createGain();
-  o.type = 'triangle'; o.frequency.value = $('note').value; g.gain.value = 0.2;
-  o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime + 2);
-};
-function draw(track) {
-  const c = $('c').getContext('2d'); c.clearRect(0, 0, 760, 220);
-  c.strokeStyle = '#2a2'; c.beginPath(); c.moveTo(0, 110); c.lineTo(760, 110); c.stroke();
-  c.fillStyle = '#c60';
-  track.forEach((v, i) => v !== null && c.fillRect(i * 760 / Math.max(200, track.length), 110 - v / 3, 4, 4));
-}
-$('rec').onclick = async () => {
-  if (session) return stop();
-  const a = audio(); await a.resume();
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-  const src = a.createMediaStreamSource(stream), node = a.createScriptProcessor(2048, 1, 1);
-  const chunks = [], live = [], target = +$('note').value;
-  node.onaudioprocess = e => {
-    const d = e.inputBuffer.getChannelData(0).slice(); chunks.push(d);
-    const f = yin(d, a.sampleRate); live.push(f ? 1200 * Math.log2(f / target) : null); draw(live);
-  };
-  src.connect(node); node.connect(a.destination);
-  session = { stream, src, node, chunks, target, rate: a.sampleRate, timer: setTimeout(stop, 30000) };
-  $('rec').textContent = 'Stop';
-};
-function wav(s, rate) {
-  const v = new DataView(new ArrayBuffer(44 + s.length * 2));
-  const str = (o, t) => [...t].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
-  str(0, 'RIFF'); v.setUint32(4, 36 + s.length * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
-  v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, s.length * 2, true);
-  s.forEach((x, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true));
-  return new Blob([v], { type: 'audio/wav' });
-}
-async function stop() {
-  const s = session; session = null; clearTimeout(s.timer);
-  s.node.disconnect(); s.src.disconnect(); s.stream.getTracks().forEach(t => t.stop());
-  $('rec').textContent = 'Record';
-  const samples = new Float32Array(s.chunks.reduce((n, c) => n + c.length, 0));
-  let o = 0; for (const c of s.chunks) { samples.set(c, o); o += c.length; }
-  const m = measure(samples, s.rate, s.target); draw(m.cents_per_50ms || []);
-  const url = await new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(wav(samples, s.rate)); });
-  $('status').textContent = 'Asking the models…';
-  const note = $('note').selectedOptions[0].text;
-  try {
-    const res = await fetch('/judge', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ audio: url.split(',')[1], note, intent: $('intent').value, measurements: m }) });
-    const j = await res.json(); if (!res.ok) throw new Error(j.error);
-    const box = document.createElement('div');
-    const add = (tag, text) => box.appendChild(document.createElement(tag)).textContent = text;
-    add('h2', `${note} — you did: ${$('intent').value || '(not noted)'}`);
-    add('p', `Measured: ${m.median_cents_off} cents off, drift ${m.drift_cents}, ${m.percent_within_25_cents}% in tune`);
-    for (const r of j.results) { add('h3', r.label); add('pre', r.text + (r.cost != null ? `\n\nCost: $${r.cost.toFixed(4)}` : '')); }
-    $('out').prepend(box); $('status').textContent = 'Saved to results/.';
-  } catch (e) { $('status').textContent = 'Failed: ' + e.message; }
-}
-</script>
+<script src="lesson.js"></script>

@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Local server for the hearing test. Keeps the API key out of the browser."""
-import base64, json, os, time, urllib.request, urllib.error
+import base64, json, random, re, shutil, subprocess, threading, urllib.request, urllib.error
+import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
 ROOT = Path(__file__).parent
 MODELS = ["openai/gpt-6.3-astra", "google/gemini-4-neon", "google/gemini-3.8-flash"]
-FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/pitch.js": ("pitch.js", "text/javascript")}
+HTML = "text/html; charset=utf-8"
+FILES = {"/": ("index.html", HTML), "/index.html": ("index.html", HTML), "/test.html": ("test.html", HTML),
+         "/pitch.js": ("pitch.js", "text/javascript"), "/lesson.js": ("lesson.js", "text/javascript"),
+         "/lesson.json": ("lesson.json", "application/json")}
+TEACHER = MODELS[0]
 PORT = 8765
 
 def setting(name):
@@ -20,6 +25,22 @@ def setting(name):
 def key():
     return setting("OPENROUTER_API_KEY")
 
+def chat(model, text, clips=()):
+    content = [{"type": "text", "text": text}]
+    for label, audio in clips:
+        if label:
+            content.append({"type": "text", "text": label})
+        content.append({"type": "input_audio", "input_audio": {"data": audio, "format": "wav"}})
+    body = {"model": model, "usage": {"include": True}, "messages": [{"role": "user", "content": content}]}
+    req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", json.dumps(body).encode(),
+                                 {"Authorization": "Bearer " + key(), "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            j = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Error {e.code}: {e.read().decode(errors='replace')[:300]}")
+    return j["choices"][0]["message"]["content"], j.get("usage") or {}
+
 def ask(model, audio, note, measurements):
     prompt = (f"You are a singing teacher. The student is a beginner trying to hold {note} on 'ah'. "
               "Listen and say: was it flat, sharp or in tune; did the pitch drift; what was the tone like "
@@ -28,20 +49,66 @@ def ask(model, audio, note, measurements):
     if measurements:
         prompt += "\nPitch measured by software, in cents from the target: " + json.dumps(measurements)
         label = model + " — audio + measurements"
-    body = {"model": model, "usage": {"include": True}, "messages": [{"role": "user", "content": [
-        {"type": "text", "text": prompt},
-        {"type": "input_audio", "input_audio": {"data": audio, "format": "wav"}}]}]}
-    req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", json.dumps(body).encode(),
-                                 {"Authorization": "Bearer " + key(), "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=180) as r:
-            j = json.load(r)
-        return {"label": label, "text": j["choices"][0]["message"]["content"],
-                "cost": j.get("usage", {}).get("cost"), "usage": j.get("usage")}
-    except urllib.error.HTTPError as e:
-        return {"label": label, "text": f"Error {e.code}: {e.read().decode(errors='replace')[:500]}"}
+        text, usage = chat(model, prompt, [("", audio)])
+        return {"label": label, "text": text, "cost": usage.get("cost"), "usage": usage}
     except Exception as e:
-        return {"label": label, "text": f"Error: {e}"}
+        return {"label": label, "text": str(e)}
+
+def session_dir(session):
+    if not re.fullmatch(r"\d{14}", str(session)):
+        raise ValueError("bad session")
+    path = ROOT / "results" / f"lesson-{session}"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+def tone_test(folder):
+    """Each model hears the three tone takes unlabelled, in random order, and has to tell them apart."""
+    kinds = ["normal", "breathy", "tight"]
+    random.shuffle(kinds)
+    clips = [(f"Clip {n}:", base64.b64encode((folder / f"{k}.wav").read_bytes()).decode()) for n, k in enumerate(kinds, 1)]
+    prompt = ("A beginner sang the same note three times: once in their ordinary voice, once deliberately breathy, "
+              "once deliberately tight and pressed. Decide which clip is which, using each label exactly once. "
+              'Reply with only JSON, like {"1":"normal","2":"tight","3":"breathy"}.')
+
+    def one(model):
+        try:
+            text, usage = chat(model, prompt, clips)
+            guess = json.loads(re.search(r"\{.*?\}", text, re.S).group())
+            return {"model": model, "correct": sum(guess.get(str(n)) == k for n, k in enumerate(kinds, 1)),
+                    "truth": kinds, "guess": guess, "cost": usage.get("cost"), "usage": usage}
+        except Exception as e:
+            return {"model": model, "error": str(e)}
+
+    with ThreadPoolExecutor(3) as pool:
+        return list(pool.map(one, MODELS))
+
+speech_lock = threading.Lock()
+
+def speak(text, out):
+    """Kokoro on this Mac. Returns False if it isn't installed or fails; the text is still shown."""
+    node = shutil.which("node")
+    if not node or not (ROOT / "tts" / "node_modules").exists():
+        return False
+    with speech_lock:
+        r = subprocess.run([node, str(ROOT / "tts" / "speak.mjs"), "say", str(out)],
+                           input=text.encode(), capture_output=True, timeout=120)
+    return r.returncode == 0 and out.exists()
+
+def teacher(folder, profile):
+    summary = {k: profile.get(k) for k in ("speaking_note", "comfortable_note", "range", "matches")}
+    prompt = ("You are a warm, direct singing teacher. This was a beginner's first calibration lesson. Their goal is to "
+              "sing well enough to harmonize in synagogue, as a good amateur. Notes are MIDI numbers or names. Pitch was "
+              "measured by software and is reliable; do not comment on tone, you have not heard it. In under 90 words of "
+              "plain spoken English, no lists or markdown: say what their voice range suggests, one thing they did well, "
+              "and the single thing to practise first.\n" + json.dumps(summary))
+    text, usage = chat(TEACHER, prompt)
+    (folder / "teacher.json").write_text(json.dumps({"text": text, "usage": usage}, indent=1))
+    reply = {"text": text}
+    out = folder / "teacher.wav"
+    if speak(text, out):
+        reply["audio"] = f"/speech/{folder.name[7:]}"
+    return reply
 
 class Handler(BaseHTTPRequestHandler):
     def send(self, code, data, kind="application/json"):
@@ -57,17 +124,48 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("Host") in allowed
 
     def do_GET(self):
+        line = re.fullmatch(r"/audio/(\w+)\.m4a", self.path)
+        said = re.fullmatch(r"/speech/(\d{14})", self.path)
+        if self.local() and (line or said):
+            path = ROOT / "audio" / f"{line[1]}.m4a" if line else ROOT / "results" / f"lesson-{said[1]}" / "teacher.wav"
+            if path.exists():
+                return self.send(200, path.read_bytes(), "audio/mp4" if line else "audio/wav")
         if not self.local() or self.path not in FILES:
             return self.send(404, b"not found", "text/plain")
         name, kind = FILES[self.path]
         self.send(200, (ROOT / name).read_bytes(), kind)
 
     def do_POST(self):
-        if not self.local() or self.path != "/judge" or self.headers.get("Content-Type") != "application/json":
+        routes = {"/judge": self.judge, "/take": self.take, "/tone": self.tone, "/teacher": self.teach}
+        if not self.local() or self.path not in routes or self.headers.get("Content-Type") != "application/json":
             return self.send(404, b"{}")
-        if not key():
-            return self.send(400, json.dumps({"error": "Add your OpenRouter key to .env"}).encode())
-        take = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        try:
+            length = int(self.headers["Content-Length"])
+            if length > 20_000_000:
+                raise ValueError("too large")
+            body = json.loads(self.rfile.read(length))
+            if self.path != "/take" and not key():
+                raise ValueError("Add your OpenRouter key to .env")
+            self.send(200, json.dumps(routes[self.path](body)).encode())
+        except Exception as e:
+            self.send(400, json.dumps({"error": str(e)}).encode())
+
+    def take(self, body):
+        folder = session_dir(body["session"])
+        if body.get("audio"):
+            if not re.fullmatch(r"[a-z0-9-]+", body["name"]):
+                raise ValueError("bad name")
+            (folder / f"{body['name']}.wav").write_bytes(base64.b64decode(body["audio"]))
+        (folder / "profile.json").write_text(json.dumps(body["profile"], indent=1))
+        return {}
+
+    def tone(self, body):
+        return {"results": tone_test(session_dir(body["session"]))}
+
+    def teach(self, body):
+        return teacher(session_dir(body["session"]), body["profile"])
+
+    def judge(self, take):
         jobs = [(m, take["audio"], take["note"], d) for m in MODELS for d in (None, take["measurements"])]
         with ThreadPoolExecutor(6) as pool:
             results = list(pool.map(lambda a: ask(*a), jobs))
@@ -76,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
         stamp = time.strftime("%Y%m%d-%H%M%S")
         (out / f"{stamp}.wav").write_bytes(base64.b64decode(take.pop("audio")))
         (out / f"{stamp}.json").write_text(json.dumps({**take, "results": results}, indent=1))
-        self.send(200, json.dumps({"results": results}).encode())
+        return {"results": results}
 
 if __name__ == "__main__":
     print(f"Open http://localhost:{PORT}")

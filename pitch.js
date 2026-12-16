@@ -1,7 +1,7 @@
 // YIN pitch detection. Returns Hz, or null for silence/unpitched.
-function yin(buf, rate) {
+function yin(buf, rate, gate = 0.01) {
   let rms = 0; for (const v of buf) rms += v * v;
-  if (Math.sqrt(rms / buf.length) < 0.01) return null;
+  if (Math.sqrt(rms / buf.length) < gate) return null;
   const min = Math.floor(rate / 1000), max = Math.floor(rate / 70), n = buf.length - max;
   const d = new Float32Array(max + 1); let sum = 0; d[0] = 1;
   for (let t = 1; t <= max; t++) {
@@ -35,4 +35,54 @@ function measure(samples, rate, target) {
     cents_per_50ms: track,
   };
 }
-if (typeof module !== 'undefined') module.exports = { yin, measure };
+const FPS = 20;
+const toMidi = hz => 69 + 12 * Math.log2(hz / 440);
+const toHz = midi => 440 * 2 ** ((midi - 69) / 12);
+const noteName = m => ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'][((Math.round(m) % 12) + 12) % 12] + (Math.floor(Math.round(m) / 12) - 1);
+const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
+const rmsOf = a => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / (a.length || 1));
+
+// One fractional MIDI note (or null) every 50 ms.
+function midiTrack(samples, rate, gate) {
+  const size = 2048, hop = Math.floor(rate / FPS), out = [];
+  for (let i = 0; i + size <= samples.length; i += hop) {
+    const f = yin(samples.subarray(i, i + size), rate, gate);
+    out.push(f ? toMidi(f) : null);
+  }
+  return out;
+}
+// Frames that agree with both neighbours: drops clicks, octave glitches and breaths.
+const continuous = t => t.filter((m, i) => m !== null && t[i - 1] != null && t[i + 1] != null &&
+  Math.abs(t[i - 1] - m) < 1 && Math.abs(t[i + 1] - m) < 1);
+// Lowest and highest notes actually held in a take (needs about half a second of singing).
+function extent(track) {
+  const v = continuous(track).sort((a, b) => a - b);
+  if (v.length < 10) return null;
+  return { low: v[Math.floor(v.length * 0.05)], high: v[Math.floor(v.length * 0.95)], middle: v[v.length >> 1] };
+}
+// How well a take matched a target note, counting any octave as the same note.
+function matchScore(track, target) {
+  const v = track.filter(m => m !== null);
+  if (v.length < 10) return null;
+  const octave = Math.round((median(v) - target) / 12);
+  const cents = track.map(m => m === null ? null : Math.round((m - target - 12 * octave) * 100));
+  const sung = cents.filter(c => c !== null);
+  let run = 0, settled = null;
+  for (let i = 0; i < sung.length && settled === null; i++) {
+    run = Math.abs(sung[i]) <= 35 ? run + 1 : 0;
+    if (run === 5) settled = (i - 4) / FPS;
+  }
+  const body = sung.slice(Math.min(6, sung.length - 5)); // ignore the first 0.3 s
+  const off = median(body);
+  return { octave, median_cents_off: off, wobble_cents: median(body.map(c => Math.abs(c - off))),
+    percent_within_25_cents: Math.round(100 * body.filter(c => Math.abs(c) <= 25).length / body.length),
+    seconds_to_find_note: settled, cents };
+}
+// Notes to practise on: spread through the range, clear of its edges, in mixed order.
+function practiceNotes(low, high, count = 8) {
+  let a = Math.ceil(low + 2), b = Math.floor(high - 2);
+  if (b - a < 2) { a = Math.round((low + high) / 2) - 1; b = a + 2; }
+  const n = Array.from({ length: count }, (_, i) => Math.round(a + (b - a) * i / (count - 1)));
+  return n.map((_, i) => n[(i * 3 + Math.floor(count / 2)) % count]);
+}
+if (typeof module !== 'undefined') module.exports = { yin, measure, midiTrack, extent, matchScore, practiceNotes, noteName, toMidi, toHz, median, rmsOf };
