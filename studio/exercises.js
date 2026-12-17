@@ -15,6 +15,13 @@ const saveClip = async (name, rec) => api('/api/take', { name, audio: await V.ba
 const nudge = off => off === null ? 'Sing…' : off < -TOL ? '↑ Higher' : off > TOL ? '↓ Lower' : 'Hold it';
 const way = c => c > 0 ? 'sharp' : 'flat';
 
+// While a take is running: a Redo button that abandons it (nothing is scored, saved or sent to the coach).
+function redoButton() {
+  const state = { redone: false };
+  ui.choose([{ label: 'Redo', kind: 'ghost' }]).then(() => { state.redone = true; V.stopNow(); });
+  return state;
+}
+
 // Starts counting once you start singing, not when the button was pressed.
 function sungClock(seconds, inner, { startAfter = 0, maxWait = 20 } = {}) {
   let onset = null;
@@ -45,9 +52,9 @@ const compact = f => f.heard ? { cents: f.cents_median, wobble: f.wobble_cents, 
   loudness_db: f.loudness_db, loudness_trend_db: f.loudness_trend_db, aperiodicity: f.aperiodicity, brightness_hz: f.brightness_hz, octave: f.octave, contour: f.contour_cents } : { heard: false };
 
 // Hear a note once, wait, then sing it. Blind unless asked: your voice and the target appear afterwards.
-async function singFromMemory(note, { blind, window = 5 }) {
+async function singFromMemory(note, { blind, window = 5, quick = false }) {
   const roll = ui.roll; roll.live(); roll.blind = blind;
-  const listen = 1.8, go = listen + 3 * K(), win = window * K(), tracker = holdTracker(HOLD);
+  const listen = quick ? 1.0 : 1.8, go = quick ? 1.3 : listen + 3 * K(), win = window * K(), tracker = holdTracker(HOLD);
   let landed = false;
   V.chord([note], listen);
   const clock = sungClock(win, (info, dt, sung, t) => {
@@ -59,8 +66,10 @@ async function singFromMemory(note, { blind, window = 5 }) {
     return !blind && (landed = r.landed);
   }, { startAfter: go, maxWait: go + 12 * K() });
   const unsub = (() => {}); // the roll listens all the time, from app.js
+  const redo = redoButton();
   const rec = await V.record({ maxSeconds: go + 40, onFrame: clock });
-  unsub(); roll.blind = false;
+  unsub(); roll.blind = false; ui.clearActions();
+  if (redo.redone) return { redo: true };
   return afterTake(rec, clock.onset() ?? go, note, landed);
 }
 function afterTake(rec, onset, target, landed = false) {
@@ -98,13 +107,15 @@ async function exMatch(item) {
   const note = item.params.note, nm = noteName(note), attempts = [];
   ui.stage({ title: `Find ${nm}`, hint: 'Hear it once, wait, then sing it. No line the first couple of times, then I will help.', chips: [['Your note', nm, 'mine']] });
   ui.roll.setTargets([{ midi: note, kind: 'mine', label: 'Your note' }]); ui.roll.live();
-  let line = false;
+  let line = false, quick = false;
   for (let n = 1; n <= 6; n++) {
     ui.hearables([{ label: `Hear ${nm}`, midis: [note], kind: 'mine' }]);
     ui.status(line ? 'Press Start. Your line will show as you sing.' : 'Press Start. You hear the note once, then wait.', 'info');
-    if (await ui.choose([{ label: 'Start', kind: 'primary' }, { label: 'Skip', kind: 'ghost' }]) === 'Skip') return outcome(item, 'skipped', attempts);
+    if (!quick && await ui.choose([{ label: 'Start', kind: 'primary' }, { label: 'Skip', kind: 'ghost' }]) === 'Skip') return outcome(item, 'skipped', attempts);
     ui.hearables(null); ui.coach({ say: 'Go on, I am listening.' });
-    const t = await singFromMemory(note, { blind: !line });
+    const t = await singFromMemory(note, { blind: !line, quick });
+    if (t.redo) { quick = true; n--; continue; }
+    quick = false;
     ui.roll.freeze(t.trace);
     const a = { note, hit: t.hit, heard: t.feat.heard, cents: t.feat.cents_median ?? null, wobble: t.feat.wobble_cents ?? null, start: t.feat.start_cents ?? null,
                 end: t.feat.end_cents ?? null, first_try: n === 1, line, features: compact(t.feat) };
@@ -254,7 +265,7 @@ async function exHarmony(item) {
       if (go !== 'Start') break;
       ui.hearables(null);
       let t, extra = {};
-      if (stage === 'part') { t = await singFromMemory(mine, { blind: false }); extra = { hit: t.hit, on_your_note: t.hit ? 100 : 0, pulled: 0, cents: t.feat.cents_median ?? null }; }
+      if (stage === 'part') { t = await singFromMemory(mine, { blind: false }); if (t.redo) { n--; continue; } extra = { hit: t.hit, on_your_note: t.hit ? 100 : 0, pulled: 0, cents: t.feat.cents_median ?? null }; }
       else {
         roll.blind = stage === 'low'; const unsub = (() => {});
         const stops = []; let lowIn = false, mineOut = false;
@@ -326,7 +337,7 @@ function alignNotes(trace, notes) {
 async function exTune(item) {
   const P = item.params, notes = P.notes, last = notes[notes.length - 1], focusIdx = P.focus, attempts = [], roll = ui.roll, fast = V.K() < 1 ? 0.4 : 1;
   const lo = Math.min(...notes.map(x => x.midi)), hi = Math.max(...notes.map(x => x.midi)), fnote = focusIdx != null ? notes[focusIdx] : null;
-  let tempo = P.start_tempo || BASE_TEMPO, blind = false, tries = 0, auto = false;
+  let tempo = P.start_tempo || BASE_TEMPO, blind = false, tries = 0, auto = false, quick = false;
   const bsOf = () => (60 / P.bpm) / tempo * fast, span = n => n.start + n.dur;
   ui.stage({ title: P.label, hint: 'The whole line is laid out below. Hear it, wait, then sing it: your voice is drawn over the notes. Repeat it until it is clean.',
              chips: [['First note', noteName(notes[0].midi), 'mine'], ...(fnote ? [[`'${P.word}'`, noteName(fnote.midi), 'low']] : [])] });
@@ -343,9 +354,11 @@ async function exTune(item) {
     auto = false;
     if (go === 'Skip') return outcome(item, attempts.some(a => a.hit) ? 'hit' : 'skipped', attempts);
     if (go !== 'Start') { blind = !blind; continue; }
-    tries++; ui.hearables(null); ui.coach({ say: 'Listen first.' });
-    const bs = bsOf(), total = span(last) * bs, play = playTune(notes, bs);
-    const listen = total + 0.4, goAt = listen + 3 * V.K();
+    tries++; ui.hearables(null); ui.coach({ say: quick ? 'Again. First note, then go.' : 'Listen first.' });
+    const bs = bsOf(), total = span(last) * bs, fast1 = quick;
+    const play = fast1 ? (V.chord([notes[0].midi], 1.0), () => {}) : playTune(notes, bs);
+    const listen = fast1 ? 1.0 : total + 0.4, goAt = fast1 ? 1.3 : listen + 3 * V.K();
+    quick = false;
     const clock = sungClock(total * 1.8 + 3, (info, dt, sung, t) => {
       if (t < listen) return ui.status('Listen…', 'listen');
       if (t < goAt) return ui.status(`Hold it in your head… ${Math.ceil(goAt - t)}`, 'listen');
@@ -355,8 +368,11 @@ async function exTune(item) {
       S.trace.push({ t: sung, m: info.m === null ? null : info.m - 12 * Math.round((info.m - ref.midi) / 12) });
       ui.status(blind ? `Keep going… ${Math.max(0, Math.ceil(total * 1.5 - sung))}` : 'Sing it through', 'go');
     }, { startAfter: goAt, maxWait: goAt + 14 * V.K() });
+    const redo = redoButton();
     const rec = await V.record({ maxSeconds: goAt + 60, onFrame: clock });
-    play(); S.cursor = null; S.hidden = false;
+    play(); ui.clearActions();
+    if (redo.redone) { tries--; quick = true; auto = true; continue; }
+    S.cursor = null; S.hidden = false;
     const onset = Math.max(0, (clock.onset() ?? goAt) - 0.15), sung = rec.samples.subarray(Math.floor(onset * rec.rate));
     const trace = midiTrack(sung, rec.rate, V.gate), per = alignNotes(trace, notes);
     S.results = per || [];
@@ -424,7 +440,7 @@ const GAME_LEVELS = [
 async function exGame(item) {
   const P = item.params, notes = P.notes, last = notes[notes.length - 1], attempts = [], fast = V.K() < 1 ? 0.4 : 1;
   const lo = Math.min(...notes.map(n => n.midi)), hi = Math.max(...notes.map(n => n.midi)), roll = ui.roll;
-  let lvl = Math.min(GAME_LEVELS.length - 1, P.start_level || 0), wins = 0;
+  let lvl = Math.min(GAME_LEVELS.length - 1, P.start_level || 0), wins = 0, auto = false, quick = false;
   ui.stage({ title: P.label, hint: 'You are the orange dot. Sing to move it: a higher note lifts it. Steer through each gap as its gate reaches you.',
              chips: [['Lowest', noteName(lo), 'low'], ['Highest', noteName(hi), 'mine']] });
   if (P.tutorial) ui.coach({ say: 'Sing a note and watch the orange dot: it rises when your pitch rises. Each gate is a note. Slide your voice so the dot goes through the gap. Stay quiet and the dot sinks.' });
@@ -433,13 +449,15 @@ async function exGame(item) {
     roll.live(); roll.blind = false; roll.setTargets([]);
     ui.hearables([{ label: 'Hear the notes', play: () => playTune(notes, bs), ms: (last.start + last.dur) * bs * 1000, kind: 'both' }, { label: 'First note', midis: [notes[0].midi], kind: 'mine' }]);
     ui.status(`Level ${lvl + 1} of ${GAME_LEVELS.length}. ${L.text} Press Start.`, 'info');
-    if (await ui.choose([{ label: 'Start', kind: 'primary' }, { label: 'Skip', kind: 'ghost' }]) === 'Skip') return outcome(item, 'skipped', attempts);
-    ui.hearables(null);
-    const lead = 3 * V.K(), endTs = (last.start + last.dur) * bs, scorer = gameScorer(notes, bs, L.tol), t0 = performance.now();
+    if (!auto && await ui.choose([{ label: 'Start', kind: 'primary' }, { label: 'Skip', kind: 'ghost' }]) === 'Skip') return outcome(item, 'skipped', attempts);
+    auto = false; ui.hearables(null);
+    const lead = (quick ? 1 : 3) * V.K(); quick = false;
+    const endTs = (last.start + last.dur) * bs, scorer = gameScorer(notes, bs, L.tol), t0 = performance.now();
     const G = roll.game = { notes, bs, tol: L.tol, span: Math.max(14, hi - lo + 5), centre: (hi + lo) / 2, results: [], bird: notes[0].midi, silent: 0, final: false, endTs,
                             time: () => G.final ? G.endTs : (performance.now() - t0) / 1000 - lead };
     const stops = [], timers = L.guide ? notes.map(nn => setTimeout(() => stops.push(V.chord([nn.midi], Math.max(0.2, nn.dur * bs * 0.95))), (lead + nn.start * bs) * 1000)) : [];
     ui.coach({ say: L.guide ? 'The notes sound as the gates arrive.' : 'No guide this time.' });
+    const redo = redoButton();
     const rec = await V.record({ maxSeconds: lead + endTs + 8, onFrame: info => {
       const ts = G.time(), i = scorer.feed(ts, info.m, info.dt);
       const ref = i >= 0 ? notes[i] : notes.find(nn => nn.start * bs > ts) || last;
@@ -448,7 +466,8 @@ async function exGame(item) {
       ui.status(ts < 0 ? `Get ready… ${Math.ceil(-ts)}` : `Gate ${Math.min(notes.length, (i < 0 ? notes.findIndex(nn => nn.start * bs > ts) : i) + 1)} of ${notes.length}`, 'go');
       return ts > endTs + 0.4;
     } });
-    timers.forEach(clearTimeout); stops.forEach(sp => { try { sp(); } catch (e) {} });
+    timers.forEach(clearTimeout); stops.forEach(sp => { try { sp(); } catch (e) {} }); ui.clearActions();
+    if (redo.redone) { n--; quick = true; auto = true; continue; }
     G.final = true; G.results = scorer.results();
     const per = G.results, hits = per.filter(x => x.hit).length, share = hits / notes.length, heardAny = per.some(x => x.heard);
     const fo = P.focus != null ? per[P.focus] : null;
