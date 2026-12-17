@@ -107,6 +107,7 @@ async function askCoach(note, r, attempts) {
   try {
     const { text } = await post('/coach', { name: r.name, note: noteName(note), attempts, result: { ...r, name: undefined } });
     coachBox(quickRead(r), text);
-    post('/voice', { text }).then(v => play(v.audio)).catch(() => {});
+    const screen = screenId;
+    post('/voice', { text }).then(v => play(v.audio, screen)).catch(() => {});
   } catch { coachBox(quickRead(r)); }
 }

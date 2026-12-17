@@ -30,15 +30,21 @@ const post = async (path, body) => {
   if (!r.ok) throw new Error(j.error || r.status);
   return j;
 };
-async function play(url) {
-  speaking?.stop();
+// Speech belongs to the screen it was started on: leaving the screen stops it, and a voice that
+// arrives late for a screen you have already left is dropped.
+let screenId = 0;
+function leave() { screenId++; try { speaking?.stop(); } catch { /* already finished */ } speaking = null; }
+async function play(url, forScreen = screenId) {
+  try { speaking?.stop(); } catch { /* already finished */ }
   try {
     const buffer = await ctx.decodeAudioData(await (await fetch(url)).arrayBuffer());
+    if (forScreen !== screenId) return;
     const src = ctx.createBufferSource(); src.buffer = buffer; src.connect(ctx.destination); src.start();
     speaking = src;
   } catch { /* the line is on screen as well */ }
 }
 function show(id, step, title) {
+  leave();
   $('step').textContent = step; $('title').textContent = title;
   $('say').textContent = lines[id]; $('big').textContent = ''; status('');
   draw([]); play(`audio/${id}.m4a`);
@@ -47,7 +53,7 @@ function show(id, step, title) {
 const choose = (...labels) => new Promise(resolve => {
   $('buttons').replaceChildren(...labels.map((label, i) => {
     const b = document.createElement('button'); b.textContent = label; if (!i) b.className = 'main';
-    b.onclick = () => { $('buttons').replaceChildren(); resolve(label); };
+    b.onclick = () => { leave(); $('buttons').replaceChildren(); resolve(label); };
     return b;
   }));
 });
