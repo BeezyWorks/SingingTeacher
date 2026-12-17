@@ -65,7 +65,33 @@ def build(results_dir):
         evs += events(p, session)
         harm += harmonies(p, session)
         rng = p.get("range") or rng
-    return summarise(evs, harm, rng)
+    evs_s, harm_s = studio_events(Path(results_dir) / "studio-attempts.jsonl")
+    return summarise(evs + evs_s, harm + harm_s, rng)
+
+
+def studio_events(path):
+    """Attempts made in the coach app, in the same shape as the old lessons."""
+    evs, harm = [], []
+    if not Path(path).exists():
+        return evs, harm
+    for line in Path(path).read_text().splitlines():
+        try:
+            a = json.loads(line)
+        except ValueError:
+            continue
+        s = str(a.get("session", ""))
+        if a["type"] == "match" and a.get("note") is not None:
+            if not a.get("heard", True):
+                evs.append({"session": s, "task": "unheard", "note": a["note"], "cents": None, "hit": False, "first_try": a.get("first_try", False)})
+            else:
+                evs.append({"session": s, "task": "recall", "note": a["note"], "cents": a.get("cents"), "hit": bool(a.get("hit")),
+                            "first_try": a.get("first_try", False), "wobble": a.get("wobble"), "start": a.get("start"), "end": a.get("end"),
+                            "line": bool(a.get("line"))})
+        elif a["type"] == "harmony" and a.get("stage") in ("both", "low"):
+            r = {"on_your_note": a["on_your_note"], "on_the_other_note": a.get("pulled", 0), "median_cents_off": a.get("cents")}
+            harm.append({"session": s, "interval": a["interval"], "low": a.get("low"), "yours": a.get("note"),
+                         "with" if a["stage"] == "both" else "alone": r})
+    return evs, harm
 
 
 def summarise(evs, harm, rng):

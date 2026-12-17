@@ -1,7 +1,8 @@
-// YIN pitch detection. Returns Hz, or null for silence/unpitched.
-function yin(buf, rate, gate = 0.01) {
+// YIN pitch detection. Returns { f, ap }: frequency in Hz (null if unpitched) and aperiodicity (0 clean, 1 noise); null if silent.
+function yinFull(buf, rate, gate = 0.01) {
   let rms = 0; for (const v of buf) rms += v * v;
-  if (Math.sqrt(rms / buf.length) < gate) return null;
+  rms = Math.sqrt(rms / buf.length);
+  if (rms < gate) return null;
   const min = Math.floor(rate / 1000), max = Math.floor(rate / 70), n = buf.length - max;
   const d = new Float32Array(max + 1); let sum = 0; d[0] = 1;
   for (let t = 1; t <= max; t++) {
@@ -11,10 +12,11 @@ function yin(buf, rate, gate = 0.01) {
   for (let t = min; t < max; t++) if (d[t] < 0.15) {
     while (t + 1 < max && d[t + 1] < d[t]) t++;
     const a = d[t - 1], b = d[t], c = d[t + 1], k = a - 2 * b + c;
-    return rate / (t + (k ? (a - c) / (2 * k) : 0));
+    return { f: rate / (t + (k ? (a - c) / (2 * k) : 0)), ap: b, rms };
   }
-  return null;
+  return { f: null, ap: 1, rms };
 }
+function yin(buf, rate, gate = 0.01) { return yinFull(buf, rate, gate)?.f ?? null; }
 // Summary of a take against a target frequency, in cents (100 = one semitone).
 function measure(samples, rate, target) {
   const size = 2048, hop = Math.floor(rate / 20), track = [];
@@ -123,4 +125,54 @@ function holdScore(track, target, other, cents = 35) {
   const share = note => Math.round(100 * v.filter(m => Math.abs(centsFrom(m, note)) <= cents).length / v.length);
   return { on_your_note: share(target), on_the_other_note: share(other), median_cents_off: median(v.map(m => centsFrom(m, target))) };
 }
-if (typeof module !== 'undefined') module.exports = { yin, measure, midiTrack, extent, matchScore, practiceNotes, noteName, toMidi, toHz, median, rmsOf, LEVELS, centsFrom, holdTracker, findNotes, guidePoints, memoryPoints, coldNotes, holdScore };
+// In-place radix-2 FFT, for the spectral centroid below.
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; } }
+  for (let len = 2; len <= n; len <<= 1) {
+    const a = -2 * Math.PI / len, wr = Math.cos(a), wi = Math.sin(a);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const x = i + k, y = x + len / 2, vr = re[y] * cr - im[y] * ci, vi = re[y] * ci + im[y] * cr;
+        re[y] = re[x] - vr; im[y] = im[x] - vi; re[x] += vr; im[x] += vi;
+        [cr, ci] = [cr * wr - ci * wi, cr * wi + ci * wr];
+      }
+    }
+  }
+}
+// Everything the coach needs to know about one sung note, in numbers: how it started, whether it held,
+// how loud, and how clean or tense the tone is. cents are against `target` in the nearest octave.
+function takeFeatures(samples, rate, target, gate = 0.006) {
+  const size = 2048, hop = Math.floor(rate * 0.05), frames = [];
+  for (let i = 0; i + size <= samples.length; i += hop) {
+    const seg = samples.subarray(i, i + size), r = yinFull(seg, rate, gate);
+    frames.push({ t: i / rate, m: r && r.f ? toMidi(r.f) : null, ap: r?.ap ?? null, rms: r?.rms ?? 0, seg });
+  }
+  const voiced = frames.filter(f => f.m !== null);
+  if (voiced.length < 6) return { voiced_seconds: +(voiced.length * 0.05).toFixed(2), heard: false };
+  const octave = target === undefined ? 0 : Math.round((median(voiced.map(f => f.m)) - target) / 12);
+  const cents = f => target === undefined ? null : Math.round((f.m - target - 12 * octave) * 100);
+  const c = voiced.map(cents), n = Math.max(2, Math.floor(c.length / 4));
+  const mid = median(c), dev = median(c.map(x => Math.abs(x - mid)));
+  let settle = null, run = 0;
+  for (let i = 0; i < c.length && settle === null; i++) { run = Math.abs(c[i]) <= 35 ? run + 1 : 0; if (run === 4) settle = +(voiced[i - 3].t - voiced[0].t).toFixed(2); }
+  const db = x => 20 * Math.log10(x + 1e-9), first = voiced.slice(0, n), last = voiced.slice(-n);
+  const centroids = voiced.filter((_, i) => i % 3 === 0).map(f => {
+    const N = 2048, re = Float64Array.from(f.seg, (v, i) => v * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / N))), im = new Float64Array(N);
+    fft(re, im); let num = 0, den = 0;
+    for (let k = 1; k < N / 2; k++) { const p = re[k] ** 2 + im[k] ** 2; num += p * k * rate / N; den += p; }
+    return den ? num / den : 0;
+  });
+  const step = Math.max(1, Math.floor(frames.length / 24));
+  return {
+    heard: true, voiced_seconds: +(voiced.length * 0.05).toFixed(2), octave,
+    cents_median: mid, wobble_cents: dev, start_cents: median(c.slice(0, n)), end_cents: median(c.slice(-n)),
+    drift_cents: median(c.slice(-n)) - median(c.slice(0, n)), seconds_to_settle: settle,
+    loudness_db: +db(median(voiced.map(f => f.rms))).toFixed(1), loudness_trend_db: +(db(median(last.map(f => f.rms))) - db(median(first.map(f => f.rms)))).toFixed(1),
+    aperiodicity: +median(voiced.map(f => f.ap)).toFixed(3), brightness_hz: Math.round(median(centroids)),
+    contour_cents: frames.filter((_, i) => i % step === 0).map(f => f.m === null ? null : cents(f)),
+  };
+}
+
+if (typeof module !== 'undefined') module.exports = { yin, yinFull, takeFeatures, measure, midiTrack, extent, matchScore, practiceNotes, noteName, toMidi, toHz, median, rmsOf, LEVELS, centsFrom, holdTracker, findNotes, guidePoints, memoryPoints, coldNotes, holdScore };

@@ -28,3 +28,12 @@ Recordings and results are saved in `results/`, which is not committed. `node te
 
 Set `TAILNET_HOST` in `.env`, then `tailscale serve --bg --https=8765 http://127.0.0.1:8765`
 and open `https://<that name>:8765`.
+
+
+## The coach (home page)
+
+`/` is now a voice-coach studio: it plans a lesson from what the learner profile says is easy and hard, runs exercises
+(siren warm-up, find a note from memory, hold steady, clean starts, five-note scale, harmony ladder), and tracks skills,
+XP, streak and spend. Every note has labelled "Your note / Low note / Both" hear buttons (hold to keep sounding; keys 1-3).
+Code measures pitch; clean hits get a short remark from the cheap model, misses are sent with the recording to Astra,
+which names one physical cue. The older lessons live at `/lessons.html`. Add `?fast` to the URL to shorten every wait (for tests).

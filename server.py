@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local server for the hearing test. Keeps the API key out of the browser."""
 import learner
+import studio
 import base64, json, random, re, shutil, subprocess, threading, urllib.request, urllib.error
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 MODELS = ["openai/gpt-6.3-astra", "google/gemini-4-neon", "google/gemini-3.8-flash"]
 HTML = "text/html; charset=utf-8"
-FILES = {"/": ("index.html", HTML), "/index.html": ("index.html", HTML), "/test.html": ("test.html", HTML),
+FILES = {"/": ("studio.html", HTML), "/lessons.html": ("index.html", HTML), "/index.html": ("index.html", HTML), "/test.html": ("test.html", HTML),
          "/lesson1.html": ("lesson1.html", HTML), "/lesson2.html": ("lesson2.html", HTML),
          "/lesson3.html": ("lesson3.html", HTML), "/drills.js": ("drills.js", "text/javascript"),
          "/hold.js": ("hold.js", "text/javascript"),
@@ -134,6 +135,28 @@ def note_history():
             latest[12 * (int(name[-1]) + 1) + names.index(name[:-1])] = cents
     return latest
 
+SESSION_COST = {}
+
+
+def spend(session, usage):
+    SESSION_COST[session] = SESSION_COST.get(session, 0) + studio.cost_of(usage)
+
+
+def studio_dir(session):
+    if not re.fullmatch(r"\d{14}", str(session)):
+        raise ValueError("bad session")
+    path = ROOT / "results" / f"lesson-{session}"  # same folder shape as the lessons, so /voice and /speech just work
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def studio_state():
+    state = studio.load(ROOT)
+    prog = progress()
+    lp = learner.build(ROOT / "results")
+    return state, lp, prog.get("comfortable_note", 51), prog.get("range")
+
+
 NOTES_RULE = (" Note names carry octave numbers (C4 is middle C): quote a note exactly as written or not at all."
               " The app itself plays every note, so never suggest a piano, tuner or other app.")
 
@@ -183,6 +206,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("Host") in allowed
 
     def do_GET(self):
+        self.path = self.path.split("?")[0]
         line = re.fullmatch(r"/audio/(\w+)\.m4a", self.path)
         said = re.fullmatch(r"/speech/(\d{14})", self.path)
         voice = re.fullmatch(r"/voice/(\d{14})/(\d+)", self.path)
@@ -196,6 +220,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, path.read_bytes(), "audio/mp4" if line else "audio/wav")
         if self.local() and self.path == "/progress":
             return self.send(200, json.dumps(progress()).encode())
+        if self.local() and self.path == "/api/state":
+            return self.send(200, json.dumps(self.api_state()).encode())
+        asset = re.fullmatch(r"/studio/([\w.-]+\.(js|css))", self.path)
+        if self.local() and asset and (ROOT / "studio" / asset[1]).exists():
+            return self.send(200, (ROOT / "studio" / asset[1]).read_bytes(), "text/javascript" if asset[2] == "js" else "text/css")
+        if self.local() and self.path == "/pitch.js":
+            return self.send(200, (ROOT / "pitch.js").read_bytes(), "text/javascript")
         if self.local() and self.path == "/learner":
             return self.send(200, json.dumps(learner.build(ROOT / "results")).encode())
         if not self.local() or self.path not in FILES:
@@ -205,7 +236,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         routes = {"/judge": self.judge, "/take": self.take, "/tone": self.tone, "/teacher": self.teach, "/progress": self.advance,
-                  "/coach": self.coach, "/voice": self.voice}
+                  "/coach": self.coach, "/voice": self.voice,
+                  "/api/plan": self.api_plan, "/api/take": self.api_take, "/api/attempt": self.api_attempt, "/api/finish": self.api_finish}
         if not self.local() or self.path not in routes or self.headers.get("Content-Type") != "application/json":
             return self.send(404, b"{}")
         try:
@@ -213,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
             if length > 20_000_000:
                 raise ValueError("too large")
             body = json.loads(self.rfile.read(length))
-            if self.path not in ("/take", "/progress", "/voice") and not key():
+            if self.path not in ("/take", "/progress", "/voice", "/api/take") and not key():
                 raise ValueError("Add your OpenRouter key to .env")
             self.send(200, json.dumps(routes[self.path](body)).encode())
         except Exception as e:
@@ -266,6 +298,118 @@ class Handler(BaseHTTPRequestHandler):
         if not speak(str(body["text"])[:600], folder / f"voice-{n}.wav"):
             raise RuntimeError("no voice")
         return {"audio": f"/voice/{body['session']}/{n}"}
+
+    # ----- the coach app
+    def api_state(self):
+        state, lp, home, rng = studio_state()
+        today = state.get("today")
+        return {"studio": studio.view(state), "learner": lp, "home": home, "range": rng,
+                "plan": today["plan"] if today and today["date"] == time.strftime("%Y-%m-%d") else None,
+                "month_spend": studio.month_spend(state), "has_key": bool(key())}
+
+    def api_plan(self, body):
+        state, lp, home, rng = studio_state()
+        items = studio.menu(lp, home, rng, state)
+        asked = {"items": [{k: i[k] for k in ("id", "title", "minutes", "reason")} for i in items]}
+        prompt = ("You are a warm, expert voice coach planning today's practice for an adult beginner whose goal is to harmonize "
+                  "in synagogue as a good amateur. Choose 5 or 6 exercises from the menu, 20 to 25 minutes in all, in a good order: "
+                  "start with something they can do (confidence), put the hard notes in the middle, harmony after, finish on "
+                  "something satisfying. Never invent an id. Reply with ONLY JSON: "
+                  '{"intro": "what today is about, at most 40 words, spoken to the student", '
+                  '"items": [{"id": "...", "note": "why this one, at most 14 words, spoken to the student"}]}'
+                  "\nWhat you know about them: " + learner.for_coach(lp)
+                  + "\nTheir levels: " + json.dumps({k: v["level"] for k, v in studio.view(state)["skills"].items()})
+                  + ("\nLast time you said to focus on: " + state["next_focus"] if state.get("next_focus") else "")
+                  + "\nMenu: " + json.dumps(asked))
+        session = body.get("session", "")
+        raw, intro = None, "Here's a steady session built around what has been easy for you."
+        try:
+            text, usage = chat(studio.ASTRA, prompt)
+            spend(session, usage)
+            raw = studio.parse_json(text)
+            intro = str((raw or {}).get("intro") or intro)[:400]
+        except Exception as e:
+            print("plan:", e)
+        chosen = studio.validate_plan(raw, items) or studio.fallback_plan(items)
+        plan = {"intro": intro, "items": [studio.WARMUP] + chosen}
+        state["today"] = {"date": time.strftime("%Y-%m-%d"), "plan": plan}
+        studio.save(ROOT, state)
+        return {"plan": plan}
+
+    def api_take(self, body):
+        folder = studio_dir(body["session"])
+        if not re.fullmatch(r"[a-z0-9-]+", body["name"]):
+            raise ValueError("bad name")
+        (folder / f"{body['name']}.wav").write_bytes(base64.b64decode(body["audio"]))
+        return {}
+
+    def api_attempt(self, body):
+        """Log one attempt, award experience, and get the coach's read of it. Misses are listened to by Astra;
+        clean hits get a quick remark from the cheaper model."""
+        session, item, a = body["session"], body["item"], body["attempt"]
+        folder = studio_dir(session)
+        state = studio.load(ROOT)
+        skill, xp = studio.apply_attempt(state, {**a, "type": item["type"]})
+        studio.save(ROOT, state)
+        studio.log_attempt(ROOT, {**a, "session": session, "ts": int(time.time()), "type": item["type"]})
+        clean = a.get("hit") and a.get("heard", True) and not a.get("needs_ears")
+        said = [c for c in body.get("said", [])][-4:]
+        facts = json.dumps({"exercise": item["title"], "result": a, "attempt_number": body.get("n", 1)})
+        if clean:
+            prompt = ("You are a warm, expert voice coach. The student just got this right. In at most 18 words, say something "
+                      "specific and encouraging about it and what to keep doing. Plain words, no lists." + NOTES_RULE + "\n" + facts)
+            text, usage = chat(studio.QUICK_MODEL, prompt)
+            spend(session, usage)
+            return {"xp": xp, "skill": skill, "model": "quick", "say": text.strip(), "cue": "", "diagnosis": ""}
+        name = str(body.get("clip", ""))
+        clip = folder / f"{name}.wav"
+        clips = [("", base64.b64encode(clip.read_bytes()).decode())] if re.fullmatch(r"[a-z0-9-]+", name) and clip.exists() else []
+        prompt = ("You are a warm, expert voice coach for an adult beginner whose goal is to harmonize in synagogue as a good "
+                  "amateur. You can hear the attached recording and you are given software measurements. For PITCH trust the "
+                  "measurements over your ear (cents are negative when flat). Use your ears for what software cannot judge: "
+                  "tone, breath, tension, how the note starts. Say what is happening, then give ONE concrete physical thing to "
+                  "do on the next try, matched to the pattern. Examples of cues: starting flat then scooping up: breathe in "
+                  "silently, imagine the note, then begin on a soft 'mm'. Flat throughout: brighter vowel, lift the soft palate "
+                  "as in a yawn, tall posture. Sharp: relax jaw and tongue, softer. Drifting down: keep the ribs wide so the "
+                  "air stays steady. Wobbling: steady the air, no pushing. Too quiet to be heard: more air and a little louder, "
+                  "closer to the mic; for a note that is too low or high, an octave away counts. Tight or pressed: loosen the "
+                  "jaw, think yawn, softer. Breathy: add a little edge, start from a hum. For low notes lighter and relaxed, for "
+                  "high notes lighter, never forced. If it hurts or the voice goes hoarse, stop. Do not give advice that was already "
+                  "given and did not work. Reply with ONLY JSON: {\"diagnosis\": \"one plain sentence\", \"cue\": \"the one "
+                  "thing to do, at most 16 words, imperative\", \"say\": \"what you say aloud, at most 40 words, warm, "
+                  "includes the cue\"}." + NOTES_RULE + "\nWhat you know about them: " + learner.for_coach(learner.build(ROOT / "results"))
+                  + "\nAdvice already given for this: " + json.dumps(said) + "\nThis try: " + facts)
+        text, usage = chat(studio.ASTRA, prompt, clips)
+        spend(session, usage)
+        out = studio.parse_json(text) or {"say": text.strip(), "cue": "", "diagnosis": ""}
+        return {"xp": xp, "skill": skill, "model": "astra", "say": str(out.get("say", ""))[:400],
+                "cue": str(out.get("cue", ""))[:160], "diagnosis": str(out.get("diagnosis", ""))[:300]}
+
+    def api_finish(self, body):
+        session = body["session"]
+        state = studio.load(ROOT)
+        cost = SESSION_COST.pop(session, 0)
+        before = {k: v["xp"] for k, v in state["skills"].items()}
+        for k, v in (body.get("range") or {}).items():
+            state["range_seen"] = {**(state.get("range_seen") or {}), k: v}
+        wrap = {"say": "", "next": ""}
+        try:
+            prompt = ("You are a warm, expert voice coach. Wrap up today's session in at most 55 words spoken to the student: "
+                      "what improved or went well, then the ONE thing to focus on next time. Reply with ONLY JSON: "
+                      '{"say": "...", "next": "the focus for next time in at most 12 words"}'
+                      + NOTES_RULE + "\nSession results: " + json.dumps(body.get("results", []))
+                      + "\nWhat you know about them: " + learner.for_coach(learner.build(ROOT / "results")))
+            text, usage = chat(studio.ASTRA, prompt)
+            cost += studio.cost_of(usage)
+            wrap = studio.parse_json(text) or {"say": text.strip(), "next": ""}
+        except Exception as e:
+            print("wrap-up:", e)
+        studio.finish_session(state, session, len(body.get("results", [])), int(body.get("xp", 0)), cost)
+        if wrap.get("next"):
+            state["next_focus"] = str(wrap["next"])[:120]
+        studio.save(ROOT, state)
+        return {"say": str(wrap.get("say", ""))[:500], "next": wrap.get("next", ""), "cost": round(cost, 4),
+                "studio": studio.view(state), "month_spend": studio.month_spend(state), "gained": {k: state["skills"][k]["xp"] - before[k] for k in before}}
 
     def tone(self, body):
         return {"results": tone_test(session_dir(body["session"]))}

@@ -56,3 +56,18 @@ const ordered = coldNotes({ 43: 209, 48: 188, 59: -555 }, 51, 6, { low: 41, high
 assert.deepStrictEqual(ordered.slice(0, 2), [59, 48]);
 assert.strictEqual(ordered.at(-1), 43, 'a missed note at the edge of the voice goes last');
 console.log('edge ordering ok');
+
+const { takeFeatures } = require('./pitch.js');
+const glide = (hz0, hz1, secs, amp = 0.3) => { const o = new Float32Array(rate * secs); let ph = 0;
+  for (let i = 0; i < o.length; i++) { const hz = hz0 + (hz1 - hz0) * Math.min(1, i / (o.length * 0.3)); ph += 2 * Math.PI * hz / rate; o[i] = amp * Math.sin(ph) + amp / 2 * Math.sin(2 * ph); } return o; };
+const scoop = takeFeatures(glide(toHz(57) * 2 ** (-60 / 1200), toHz(57), 2), rate, 57);   // starts 60 cents flat, rises to the note
+assert(scoop.heard && scoop.start_cents < -25 && Math.abs(scoop.end_cents) <= 5 && scoop.drift_cents > 25, JSON.stringify([scoop.start_cents, scoop.end_cents]));
+const steady = takeFeatures(tone(toHz(57), 2), rate, 57);
+assert(Math.abs(steady.cents_median) <= 3 && steady.wobble_cents <= 3 && Math.abs(steady.drift_cents) <= 4 && steady.seconds_to_settle <= 0.1, JSON.stringify(steady));
+assert(steady.aperiodicity < 0.1 && steady.brightness_hz > 150 && steady.brightness_hz < 2000, JSON.stringify([steady.aperiodicity, steady.brightness_hz]));
+const octaveDown = takeFeatures(tone(toHz(45), 2), rate, 57);
+assert.strictEqual(octaveDown.octave, -1); assert(Math.abs(octaveDown.cents_median) <= 3);
+const quiet = takeFeatures(tone(toHz(57), 2).map(v => v * 0.3), rate, 57), loud = takeFeatures(tone(toHz(57), 2), rate, 57);
+assert(loud.loudness_db - quiet.loudness_db > 8);
+assert.strictEqual(takeFeatures(new Float32Array(rate), rate, 57).heard, false);
+console.log('take features ok');
