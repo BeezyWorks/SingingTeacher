@@ -9,12 +9,13 @@ class Roll {
   resize() { const d = devicePixelRatio || 1, r = this.c.getBoundingClientRect(); this.c.width = Math.round(r.width * d); this.c.height = Math.round(r.height * d); this.d = d; }
   push(m) { if (this.blind) return; const now = performance.now(); this.hist.push({ t: now, m }); while (this.hist.length && now - this.hist[0].t > (this.seconds + 1) * 1000) this.hist.shift(); }
   setTargets(list) { this.targets = list; }
-  live() { this.frozen = null; this.hist = []; this.game = null; }
+  live() { this.frozen = null; this.hist = []; this.game = null; this.score = null; }
   // Shows a finished take, whole, against its target. `trace` is midi per 50 ms.
   freeze(trace, label) { this.frozen = { trace, label }; }
   draw() {
     const { g, c, d } = this, W = c.width, H = c.height; if (!W) return;
     if (this.game) return this.drawGame();
+    if (this.score) return this.drawScore();
     const span = 14, per = H / span, now = performance.now();
     const f = this.frozen, voiced = f ? f.trace.filter(m => m !== null) : this.hist.filter(p => now - p.t < 1500 && p.m !== null).map(p => p.m);
     const aim = voiced.length ? median(voiced) : (this.targets[0] ? this.targets.reduce((s, t) => s + t.midi, 0) / this.targets.length : (this.centre ?? 52));
@@ -93,5 +94,35 @@ class Roll {
     g.fillStyle = '#2a1500'; g.beginPath(); g.arc(bx + 4 * d, this.by - 3 * d, 2.5 * d, 0, 7); g.fill();
     if (ts < 0 && !G.final) { g.fillStyle = 'rgba(14,16,32,.5)'; g.fillRect(X0, 0, W, H); g.fillStyle = '#fff'; g.font = `800 ${46 * d}px ui-rounded, system-ui`; g.textAlign = 'center';
       g.fillText(String(Math.ceil(-ts)), (W + X0) / 2, H / 2); g.textAlign = 'left'; }
+  }
+
+  // The whole line laid out in time: every note you are meant to sing as a bar, your voice drawn over it, results coloured afterwards.
+  drawScore() {
+    const { g, c, d } = this, W = c.width, H = c.height, S = this.score, per = H / S.span, X0 = 48 * d, plot = W - X0 - 14 * d;
+    const x = t => X0 + plot * t / S.horizon, y = m => H / 2 - (m - S.centre) * per;
+    g.clearRect(0, 0, W, H); g.font = `${11 * d}px ui-rounded, system-ui`; g.textBaseline = 'middle'; g.textAlign = 'left';
+    for (let k = Math.floor(S.centre - S.span / 2); k <= Math.ceil(S.centre + S.span / 2); k++) {
+      const natural = ![1, 3, 6, 8, 10].includes(((k % 12) + 12) % 12);
+      g.strokeStyle = natural ? 'rgba(255,255,255,.06)' : 'rgba(255,255,255,.02)'; g.lineWidth = d;
+      g.beginPath(); g.moveTo(X0, y(k)); g.lineTo(W, y(k)); g.stroke();
+      if (natural) { g.fillStyle = 'rgba(190,196,235,.5)'; g.fillText(noteName(k), 8 * d, y(k)); }
+    }
+    if (!S.hidden) S.notes.forEach((n, i) => {
+      const x1 = x(n.start * S.bs), x2 = x((n.start + n.dur) * S.bs) - 3 * d, half = 0.5 * per, res = S.results[i];
+      const col = res ? (res.hit ? '74,222,128' : '251,113,133') : (i === S.focus ? '255,180,74' : '45,212,191');
+      g.fillStyle = `rgba(${col},.22)`; g.strokeStyle = `rgba(${col},.95)`; g.lineWidth = 2 * d;
+      g.beginPath(); g.roundRect(x1, y(n.midi) - half, Math.max(4 * d, x2 - x1), half * 2, 6 * d); g.fill(); g.stroke();
+      g.fillStyle = `rgb(${col})`; g.font = `700 ${11 * d}px ui-rounded, system-ui`;
+      g.fillText(i === S.focus && S.word ? `${noteName(n.midi)} “${S.word}”` : noteName(n.midi), x1 + 2 * d, y(n.midi) - half - 9 * d);
+      if (res && !res.hit && res.heard) g.fillText(`${res.cents > 0 ? '+' : ''}${res.cents}¢`, x1 + 2 * d, y(n.midi) + half + 10 * d);
+      if (res && !res.heard) g.fillText('not heard', x1 + 2 * d, y(n.midi) + half + 10 * d);
+    });
+    if (S.hidden) { g.fillStyle = 'rgba(14,16,32,.55)'; g.fillRect(X0, 0, W, H); g.fillStyle = '#c7ccf2'; g.font = `600 ${18 * d}px ui-rounded, system-ui`; g.textAlign = 'center';
+      g.fillText('Line hidden. Just sing it.', (W + X0) / 2, H / 2); g.textAlign = 'left'; return; }
+    g.lineJoin = g.lineCap = 'round'; g.lineWidth = 4 * d; g.strokeStyle = '#ffb44a'; g.shadowColor = 'rgba(255,180,74,.6)'; g.shadowBlur = 10 * d;
+    g.beginPath(); let pen = false, prev = -1;
+    for (const p of S.trace) { if (p.m === null || p.t - prev > 0.3) pen = false; prev = p.t; if (p.m === null) continue; pen ? g.lineTo(x(p.t), y(p.m)) : g.moveTo(x(p.t), y(p.m)); pen = true; }
+    g.stroke(); g.shadowBlur = 0;
+    if (S.cursor !== null) { g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = d; g.beginPath(); g.moveTo(x(S.cursor), 0); g.lineTo(x(S.cursor), H); g.stroke(); }
   }
 }

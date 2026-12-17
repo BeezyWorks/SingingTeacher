@@ -74,9 +74,10 @@ class TestAdapting(unittest.TestCase):
 
     def test_tempo_is_remembered_and_capped(self):
         st = studio.empty_state()
-        self.assertEqual(studio.record_difficulty(st, "song-x-p1", {"tempo": 0.6, "hit": True})["tempo"], 0.75)
-        self.assertEqual(studio.record_difficulty(st, "song-x-p1", {"tempo": 0.95, "hit": True})["tempo"], 1.0)
+        self.assertEqual(studio.record_difficulty(st, "song-x-p1", {"tempo": 0.6, "hit": True, "perfect": True})["tempo"], 0.75)
+        self.assertEqual(studio.record_difficulty(st, "song-x-p1", {"tempo": 0.95, "hit": True, "perfect": True})["tempo"], 1.0)
         self.assertEqual(studio.record_difficulty(st, "song-x-p1", {"tempo": 0.7, "hit": False})["tempo"], 0.7)
+        self.assertEqual(studio.record_difficulty(st, "song-x-p1", {"tempo": 0.7, "hit": True, "perfect": False})["tempo"], 0.7)   # 6 of 8 does not speed it up
 
     def test_menu_starts_where_you_left_off(self):
         st = studio.empty_state(); st["difficulty"] = {"game-intro": {"level": 2}}

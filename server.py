@@ -328,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
         items = studio.menu(lp, home, rng, state, tunes.load_all(ROOT))
         asked = {"items": [{k: i[k] for k in ("id", "title", "minutes", "reason")} for i in items]}
         prompt = ("You are a warm, expert voice coach planning today's practice for an adult beginner whose goal is to harmonize "
-                  "in synagogue as a good amateur. Choose 5 or 6 exercises from the menu, 20 to 25 minutes in all, in a good order: "
+                  "in synagogue as a good amateur. Choose 4 or 5 exercises from the menu, 30 to 40 minutes in all, in a good order. Go deep, not wide: song lines and games can be repeated until clean, so give them time: "
                   "start with something they can do (confidence), put the hard notes in the middle, harmony after, finish on "
                   "something satisfying. Never invent an id. Reply with ONLY JSON: "
                   '{"intro": "what today is about, at most 40 words, spoken to the student", '

@@ -168,7 +168,7 @@ def song_items(t, lp, home, rng, state):
     ]
     for k, p in enumerate(t["phrases"]):
         has = k == f["phrase"]
-        items.append({"id": f"song-{t['id']}-p{k + 1}", "type": "tune", "skill": "song", "minutes": 4,
+        items.append({"id": f"song-{t['id']}-p{k + 1}", "type": "tune", "skill": "song", "minutes": 6,
                       "params": {**common, "start_tempo": tempo_of(f"song-{t['id']}-p{k + 1}"), "notes": rel(p["from"], p["to"]), "focus": fi - p["from"] if has else None, "word": word, "label": p["label"]},
                       "title": f"Sing: \u201c{p['label']}\u201d" + (f" (with '{word}')" if has else ""),
                       "reason": f"the line with '{word}' in context" if has else f"line {k + 1} of {t['title']}"})
@@ -187,7 +187,7 @@ def validate_plan(raw, items):
     return chosen[:7] or None
 
 
-def fallback_plan(items, minutes=25):
+def fallback_plan(items, minutes=35):
     order = ["match-easy", "match-", "song-", "game-", "stretch", "steady", "onset", "scale", "harmony"]
     ranked = sorted(items, key=lambda i: next((n for n, p in enumerate(order) if i["id"].startswith(p)), 99))
     plan, used = [], 0
@@ -319,7 +319,7 @@ def record_difficulty(state, item_id, a):
         level = int(a.get("level", 1)) - 1
         d["level"] = min(3, level + 1) if a.get("hit") else level
     elif a.get("tempo") is not None:
-        d["tempo"] = round(min(1.0, a["tempo"] + (0.15 if a.get("hit") else 0)), 2)
+        d["tempo"] = round(min(1.0, a["tempo"] + (0.15 if a.get("perfect") else 0)), 2)
     return d
 
 

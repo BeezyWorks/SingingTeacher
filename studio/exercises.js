@@ -324,71 +324,77 @@ function alignNotes(trace, notes) {
 }
 
 async function exTune(item) {
-  const P = item.params, notes = P.notes, last = notes[notes.length - 1], focusIdx = P.focus, attempts = [];
-  let tempo = P.start_tempo || BASE_TEMPO, line = false;
-  const fast = V.K() < 1 ? 0.4 : 1;
-  const bsOf = () => (60 / P.bpm) / tempo * fast, span = n => (n.start + n.dur);
-  const fnote = focusIdx != null ? notes[focusIdx] : null;
-  ui.stage({ title: P.label, hint: 'Hear it, wait, then sing it from memory. Your tempo can be your own. The first two tries have no line.',
+  const P = item.params, notes = P.notes, last = notes[notes.length - 1], focusIdx = P.focus, attempts = [], roll = ui.roll, fast = V.K() < 1 ? 0.4 : 1;
+  const lo = Math.min(...notes.map(x => x.midi)), hi = Math.max(...notes.map(x => x.midi)), fnote = focusIdx != null ? notes[focusIdx] : null;
+  let tempo = P.start_tempo || BASE_TEMPO, blind = false, tries = 0, auto = false;
+  const bsOf = () => (60 / P.bpm) / tempo * fast, span = n => n.start + n.dur;
+  ui.stage({ title: P.label, hint: 'The whole line is laid out below. Hear it, wait, then sing it: your voice is drawn over the notes. Repeat it until it is clean.',
              chips: [['First note', noteName(notes[0].midi), 'mine'], ...(fnote ? [[`'${P.word}'`, noteName(fnote.midi), 'low']] : [])] });
   const hearing = () => [{ label: 'Phrase', play: () => playTune(notes, bsOf()), ms: span(last) * bsOf() * 1000, kind: 'both' },
                          { label: 'First note', midis: [notes[0].midi], kind: 'mine' },
                          ...(fnote ? [{ label: `'${P.word}' note`, midis: [fnote.midi], kind: 'low' }] : [])];
-  const bounds = ns => [Math.min(...ns.map(n => n.midi)), Math.max(...ns.map(n => n.midi))];
-  for (let n = 1; n <= 6; n++) {
+  const view = () => { roll.live(); roll.blind = false;
+    return roll.score = { notes, bs: bsOf(), focus: focusIdx, word: P.word, span: Math.max(12, hi - lo + 5), centre: (hi + lo) / 2, horizon: span(last) * bsOf() * 1.15, cursor: null, trace: [], results: [], hidden: blind }; };
+  while (tries < 12) {
+    const S = view();
     ui.hearables(hearing());
-    ui.roll.setTargets([{ midi: notes[0].midi, kind: 'mine', label: 'First note' }]); ui.roll.live(); ui.roll.blind = false;
-    ui.status(`Tempo ${Math.round(tempo * 100)}%. ${line ? 'Line on.' : 'No line.'} Press Start.`, 'info');
-    if (await ui.choose([{ label: 'Start', kind: 'primary' }, { label: 'Skip', kind: 'ghost' }]) === 'Skip') return outcome(item, 'skipped', attempts);
-    ui.hearables(null); ui.coach({ say: 'Listen first.' });
+    ui.status(`Tempo ${Math.round(tempo * 100)}%. ${blind ? 'Line hidden.' : 'Line shown.'} Press Start.`, 'info');
+    const go = auto ? 'Start' : await ui.choose([{ label: 'Start', kind: 'primary' }, { label: blind ? 'Show the line' : 'Hide the line (a challenge)', kind: 'ghost' }, { label: 'Skip', kind: 'ghost' }]);
+    auto = false;
+    if (go === 'Skip') return outcome(item, attempts.some(a => a.hit) ? 'hit' : 'skipped', attempts);
+    if (go !== 'Start') { blind = !blind; continue; }
+    tries++; ui.hearables(null); ui.coach({ say: 'Listen first.' });
     const bs = bsOf(), total = span(last) * bs, play = playTune(notes, bs);
-    ui.roll.blind = !line; ui.roll.live();
-    const listen = total + 0.4, go = listen + 3 * V.K(), unsub = (() => {});
+    const listen = total + 0.4, goAt = listen + 3 * V.K();
     const clock = sungClock(total * 1.8 + 3, (info, dt, sung, t) => {
       if (t < listen) return ui.status('Listen…', 'listen');
-      if (t < go) return ui.status(`Hold it in your head… ${Math.ceil(go - t)}`, 'listen');
+      if (t < goAt) return ui.status(`Hold it in your head… ${Math.ceil(goAt - t)}`, 'listen');
       if (sung === null) return ui.status('Sing now!', 'go');
-      const prog = Math.min(notes.length - 1, notes.findIndex((x, i) => i === notes.length - 1 || sung < span(x) * bs * 1.1));
-      if (!line) return ui.status(`Keep going… ${Math.max(0, Math.ceil(total * 1.5 - sung))}`, 'go');
-      ui.roll.setTargets([{ midi: notes[prog].midi, kind: 'mine', label: 'Now' }, ...(notes[prog + 1] ? [{ midi: notes[prog + 1].midi, kind: 'low', label: 'Next', dim: true }] : [])]);
-      return ui.status(nudge(info.m === null ? null : centsFrom(info.m, notes[prog].midi)), 'go');
-    }, { startAfter: go, maxWait: go + 14 * V.K() });
-    const rec = await V.record({ maxSeconds: go + 60, onFrame: clock });
-    play(); ui.roll.blind = false;
-    const onset = Math.max(0, (clock.onset() ?? go) - 0.15), sung = rec.samples.subarray(Math.floor(onset * rec.rate));
+      S.cursor = sung;
+      const ref = [...notes].reverse().find(x => x.start * bs <= sung) || notes[0];
+      S.trace.push({ t: sung, m: info.m === null ? null : info.m - 12 * Math.round((info.m - ref.midi) / 12) });
+      ui.status(blind ? `Keep going… ${Math.max(0, Math.ceil(total * 1.5 - sung))}` : 'Sing it through', 'go');
+    }, { startAfter: goAt, maxWait: goAt + 14 * V.K() });
+    const rec = await V.record({ maxSeconds: goAt + 60, onFrame: clock });
+    play(); S.cursor = null; S.hidden = false;
+    const onset = Math.max(0, (clock.onset() ?? goAt) - 0.15), sung = rec.samples.subarray(Math.floor(onset * rec.rate));
     const trace = midiTrack(sung, rec.rate, V.gate), per = alignNotes(trace, notes);
-    ui.roll.freeze(trace);
+    S.results = per || [];
     const heardAny = !!per, hits = per ? per.filter(x => x.hit).length : 0, share = per ? hits / notes.length : 0;
     const fo = per && focusIdx != null ? per[focusIdx] : null;
     let focus = null;
     if (fo && fo.heard) {
-      const hz = 1 / (1000 / 50 / 1000);                              // one trace frame is 50 ms
       const part = sung.subarray(Math.floor(fo.from * 0.05 * rec.rate), Math.floor((fo.to + 1) * 0.05 * rec.rate));
       focus = { note: fo.note, hit: fo.hit, cents: fo.cents, held_s: +(fo.frames * 0.05).toFixed(2), expected_s: +(fnote.dur * bs).toFixed(2), ...compact(takeFeatures(part, rec.rate, fnote.midi, V.gate)) };
     }
-    const hit = heardAny && share >= 0.75 && (focusIdx == null || !!fo?.hit);
-    const a = { tempo, line, hit, heard: heardAny, share, first_try: n === 1, notes: (per || []).map(x => ({ midi: x.midi, note: x.note, heard: x.heard, cents: x.cents, hit: x.hit })), focus };
+    const hit = heardAny && share >= 0.75 && (focusIdx == null || !!fo?.hit), perfect = hit && hits >= Math.ceil(0.9 * notes.length);
+    const off = per ? per.map((x, i) => ({ x, i })).filter(o => !o.x.hit) : [];
+    const a = { tempo, line: !blind, hit, perfect, heard: heardAny, share, first_try: tries === 1, notes: (per || []).map(x => ({ midi: x.midi, note: x.note, heard: x.heard, cents: x.cents, hit: x.hit })), focus };
     attempts.push(a);
-    ui.status(!heardAny ? "I couldn't hear enough of you." : `${hit ? '✓ ' : ''}${hits} of ${notes.length} notes on target${fo ? `. '${P.word}': ${fo.hit ? 'on it' : fo.heard ? `${Math.abs(fo.cents)} cents ${way(fo.cents)}` : 'not heard'}` : ''}.`, hit ? 'good' : 'bad');
-    const coached = coachOn(item, a, { samples: sung, rate: rec.rate }, `try${n}`, n);
+    ui.status(!heardAny ? "I couldn't hear enough of you." : `${perfect ? '✓ Clean. ' : ''}${hits} of ${notes.length} notes on target.${off.length && off.length <= 4 ? ' Off: ' + off.map(o => `#${o.i + 1} ${o.x.note} ${o.x.heard ? (o.x.cents > 0 ? '+' : '') + o.x.cents + '¢' : 'not heard'}`).join(', ') : ''}`, hit ? 'good' : 'bad');
+    const coached = coachOn(item, a, { samples: sung, rate: rec.rate }, `try${tries}`, tries);
     if (hit) {
       await coached;
-      if (tempo < 1) { tempo = Math.min(1, tempo + 0.2); ui.status(`✓ Next try is a bit faster: ${Math.round(tempo * 100)}%.`, 'good'); }
-      else return outcome(item, 'hit', attempts);
-      if (attempts.filter(x => x.hit).length >= 2 && tempo >= 0.99) return outcome(item, 'hit', attempts);
-      if (await ui.choose([{ label: 'Go again, faster', kind: 'primary' }, { label: "That's enough", kind: 'ghost' }]) !== 'Go again, faster') return outcome(item, 'hit', attempts);
+      const pick = await ui.choose(perfect
+        ? [...(tempo < 1 ? [{ label: 'Faster', kind: 'primary' }] : []), { label: 'Again', kind: tempo < 1 ? '' : 'primary' }, ...(!blind ? ['Try it hidden'] : []), { label: 'Done with this line', kind: 'ghost' }]
+        : [{ label: 'Again', kind: 'primary' }, ...(tempo > 0.45 ? ['Slower'] : []), { label: 'Good enough', kind: 'ghost' }]);
+      if (pick === 'Faster') tempo = Math.min(1, tempo + 0.15);
+      else if (pick === 'Slower') tempo = Math.max(0.4, tempo - 0.15);
+      else if (pick === 'Try it hidden') blind = true;
+      else if (pick !== 'Again') return outcome(item, 'hit', attempts);
+      auto = pick === 'Again' || pick === 'Faster' || pick === 'Slower';
       continue;
     }
     ui.hearables(hearing());
-    const opts = [...(!line ? ['Show me the line'] : []), 'Try again', ...(fnote ? [`Practise '${P.word}' with the guide`] : []), ...(tempo > 0.45 ? ['Slower'] : []), { label: 'Skip', kind: 'ghost' }];
-    const pick = await ui.choose(opts); ui.hearables(null);
-    if (pick === 'Skip') return outcome(item, 'skipped', attempts);
-    if (pick === 'Show me the line') line = true;
+    const pick = await ui.choose([{ label: 'Try again', kind: 'primary' }, ...(tempo > 0.45 ? ['Slower'] : []), ...(blind ? ['Show the line'] : []), ...(fnote ? [`Practise '${P.word}' with the guide`] : []), { label: 'Skip', kind: 'ghost' }]);
+    ui.hearables(null);
+    if (pick === 'Skip') return outcome(item, attempts.some(a => a.hit) ? 'hit' : 'skipped', attempts);
     if (pick === 'Slower') tempo = Math.max(0.4, tempo - 0.15);
+    if (pick === 'Show the line') blind = false;
     if (pick.startsWith('Practise')) await guided(fnote.midi);
-    if (n >= 2) line = line || attempts.filter(x => !x.hit).length >= 3;
+    auto = pick === 'Try again' || pick === 'Slower' || pick.startsWith('Practise');
   }
-  return outcome(item, 'missed', attempts);
+  return outcome(item, attempts.some(a => a.hit) ? 'hit' : 'missed', attempts);
 }
 
 // ---------- the pitch game: steer the dot through the gates
@@ -454,8 +460,11 @@ async function exGame(item) {
     const coached = coachOn(item, a, rec, `game${lvl + 1}-${n}`, n);
     if (hit) {
       await coached; wins++;
-      if (lvl < GAME_LEVELS.length - 1) { lvl++; if (await ui.choose([{ label: `Level ${lvl + 1}`, kind: 'primary' }, { label: "That's enough", kind: 'ghost' }]) !== `Level ${lvl + 1}`) return outcome(item, 'hit', attempts); continue; }
-      return outcome(item, 'hit', attempts);
+      const next = lvl < GAME_LEVELS.length - 1;
+      const pick = await ui.choose([...(next ? [{ label: `Level ${lvl + 2}`, kind: 'primary' }] : []), { label: 'Again', kind: next ? '' : 'primary' }, { label: "That's enough", kind: 'ghost' }]);
+      if (pick === "That's enough") return outcome(item, 'hit', attempts);
+      if (pick !== 'Again') lvl++;
+      continue;
     }
     const pick = await ui.choose(['Try again', ...(lvl > 0 ? ['Easier'] : []), { label: 'Skip', kind: 'ghost' }]);
     if (pick === 'Skip') return outcome(item, wins ? 'hit' : 'skipped', attempts);
