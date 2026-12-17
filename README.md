@@ -46,3 +46,9 @@ alone, the step into it, holding it, then each line. Lines are scored note by no
 (`studio/exercises.js` `alignNotes`, tested by `node test_align.js`); tempo starts slow and rises on hits, and after three
 clean takes of the hard line the whole tune moves up a semitone. Add a tune by dropping a MIDI in `tunes/` and a `CATALOG`
 entry in `tunes.py`.
+
+## The pitch game
+
+`exGame` in `studio/exercises.js` (drawn by `Roll.drawGame`): your voice is a dot, each note of a tune line is a gate, and you
+steer through the gap as it reaches you. Four levels (wide gaps with each note sounding, down to narrow gaps, no guide, full
+tempo). Scoring is `gameScorer`, time spent inside the gap per gate (`node test_game.js`). The coach offers an intro game and one per tune.

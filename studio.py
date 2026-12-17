@@ -106,6 +106,12 @@ def menu(lp, home, rng, state, tunes=None):
                     "params": {"interval": iv, "root": int(home) - 4}, "title": f"Hold a {iv} above a low note",
                     "reason": "your easier interval" if iv == interval else "the harder interval, after the easy one"})
 
+    e0 = learner.midi(easy[0])
+    out.append({"id": "game-intro", "type": "game", "skill": "pitch", "minutes": 4,
+                "params": {"bpm": 80, "label": "Steer through the gates", "tutorial": True, "focus": None, "word": None,
+                           "notes": [{"midi": e0 + d, "start": float(i), "dur": 1.0} for i, d in enumerate([0, 2, 4, 2, 0, 4, 2, 0])]},
+                "title": "Pitch game: steer through the gates",
+                "reason": "a game version of matching notes: your voice flies the dot through the gaps, four levels from easy to hard"})
     for t in tunes or []:
         out += song_items(t, lp, home, rng, state)
     return out
@@ -120,23 +126,34 @@ def tune_shift(t, state, rng, easy, home):
     return tunelib.fit(t, low, high, {learner.midi(n) for n in easy if isinstance(n, str)}, home)
 
 
+def game_item(t, p, notes, shift, focus, what):
+    ns = notes[p["from"]:p["to"]]
+    return {"id": f"game-{t['id']}", "type": "game", "skill": "song", "minutes": 4,
+            "params": {"tune": t["id"], "bpm": t["bpm"], "shift": shift, "label": f"{t['title']}: steer through {what}",
+                       "focus": focus[0] if focus else None, "word": focus[1] if focus else None,
+                       "notes": [{**n, "start": round(n["start"] - ns[0]["start"], 3)} for n in ns]},
+            "title": f"Pitch game: {t['title']}, {what}", "reason": f"play {what} as gates once you know it, to sharpen pitch and timing"}
+
+
 def song_items(t, lp, home, rng, state):
     easy = (lp.get("start_with") or {}).get("easiest_notes") or []
     shift = tune_shift(t, state, rng, easy, home)
     notes = tunelib.shifted(t, shift)
     f = t["focus"]
     if f is None:
-        return [{"id": f"song-{t['id']}-p{k + 1}", "type": "tune", "skill": "song", "minutes": 3,
-                 "params": {"tune": t["id"], "bpm": t["bpm"], "shift": shift, "word": None, "focus": None, "label": p["label"],
-                            "notes": [{**n, "start": round(n["start"] - notes[p["from"]]["start"], 3)} for n in notes[p["from"]:p["to"]]]},
-                 "title": f"{t['title']}: {p['label'].lower()}", "reason": f"line {k + 1} of {len(t['phrases'])} of {t['title']}, {len(notes[p['from']:p['to']])} notes"}
-                for k, p in enumerate(t["phrases"])]
+        gi = game_item(t, t["phrases"][0], notes, shift, None, "line 1")
+        return [gi] + [{"id": f"song-{t['id']}-p{k + 1}", "type": "tune", "skill": "song", "minutes": 3,
+                     "params": {"tune": t["id"], "bpm": t["bpm"], "shift": shift, "word": None, "focus": None, "label": p["label"],
+                                "notes": [{**n, "start": round(n["start"] - notes[p["from"]]["start"], 3)} for n in notes[p["from"]:p["to"]]]},
+                     "title": f"{t['title']}: {p['label'].lower()}", "reason": f"line {k + 1} of {len(t['phrases'])} of {t['title']}, {len(notes[p['from']:p['to']])} notes"}
+                    for k, p in enumerate(t["phrases"])]
     fi = f["index"]; fnote = notes[fi]["midi"]; word = f["word"]
     ph = t["phrases"][f["phrase"]]
     rel = lambda a, b: [{**n, "start": round(n["start"] - notes[a]["start"], 3)} for n in notes[a:b]]
     common = {"tune": t["id"], "bpm": t["bpm"], "shift": shift}
     key = f"the tune is in a key that puts '{word}' on {learner.name(fnote)}"
     items = [
+        game_item(t, ph, notes, shift, (fi - ph["from"], word), f"the line with '{word}'"),
         {"id": f"song-{t['id']}-note", "type": "match", "skill": "pitch", "minutes": 3, "params": {"note": fnote},
          "title": f"Find the '{word}' note, {learner.name(fnote)}", "reason": f"step one toward '{word}': just the note. {key}"},
         {"id": f"song-{t['id']}-step", "type": "tune", "skill": "song", "minutes": 3,
@@ -167,7 +184,7 @@ def validate_plan(raw, items):
 
 
 def fallback_plan(items, minutes=25):
-    order = ["match-easy", "match-", "song-", "stretch", "steady", "onset", "scale", "harmony"]
+    order = ["match-easy", "match-", "song-", "game-", "stretch", "steady", "onset", "scale", "harmony"]
     ranked = sorted(items, key=lambda i: next((n for n, p in enumerate(order) if i["id"].startswith(p)), 99))
     plan, used = [], 0
     for i in ranked:
@@ -211,6 +228,8 @@ def xp_for(a):
         return "pitch", int(8 * (a.get("share") or 0)) + 2
     if t == "harmony":
         return "harmony", ({"part": 3, "both": 5, "entry": 8, "low": 12}.get(a.get("stage"), 3) if a.get("hit") else 1)
+    if t == "game":
+        return ("song" if a.get("tune") else "pitch"), (10 if a.get("hit") else 2 + int(5 * (a.get("share") or 0)))
     if t == "tune":
         return "song", (12 if a.get("hit") else 2 + int(6 * (a.get("share") or 0)))
     if t == "siren":
@@ -251,7 +270,7 @@ def month_spend(state, today=None):
     return round(sum(s.get("cost", 0) for s in state["sessions"] if s["date"][:7] == month), 3)
 
 
-def item_progress(root, prefix="song-"):
+def item_progress(root, prefix=("song-", "game-")):
     """How each song exercise has gone, from the attempt log: tries, hits, the last few results."""
     path = Path(root) / "results" / "studio-attempts.jsonl"
     out = {}

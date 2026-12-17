@@ -391,4 +391,77 @@ async function exTune(item) {
   return outcome(item, 'missed', attempts);
 }
 
-const EXERCISES = { tune: exTune, siren: exSiren, match: exMatch, steady: exSteady, onset: exOnset, scale: exScale, harmony: exHarmony };
+// ---------- the pitch game: steer the dot through the gates
+function gameScorer(notes, bs, tol, grace = 0.25) {
+  const st = notes.map(n => ({ inGap: 0, voiced: 0, cents: [], dur: n.dur * bs }));
+  const win = i => Math.max(0.05, st[i].dur - Math.min(grace, st[i].dur * 0.35));
+  return {
+    feed(ts, m, dt) {                                           // which gate is open now (-1 if none); counts time spent inside the gap
+      const i = notes.findIndex(n => ts >= n.start * bs && ts < (n.start + n.dur) * bs);
+      if (i < 0 || ts - notes[i].start * bs < Math.min(grace, st[i].dur * 0.35) || m === null) return i;
+      const dev = ((((m - notes[i].midi) * 100) % 1200) + 1800) % 1200 - 600;
+      st[i].voiced += dt; st[i].cents.push(dev); if (Math.abs(dev) <= tol) st[i].inGap += dt;
+      return i;
+    },
+    results() {
+      return notes.map((n, i) => { const s = st[i]; return { midi: n.midi, note: noteName(n.midi), heard: s.voiced > 0.15, cents: s.cents.length ? Math.round(median(s.cents)) : null,
+        hit: s.inGap / win(i) >= 0.55, share: +(s.inGap / win(i)).toFixed(2) }; });
+    },
+  };
+}
+const GAME_LEVELS = [
+  { tol: 100, guide: true, tempo: 0.6, text: 'Wide gaps. Each note plays as its gate arrives, so just match it.' },
+  { tol: 60, guide: true, tempo: 0.7, text: 'Narrower gaps, still guided.' },
+  { tol: 50, guide: false, tempo: 0.85, text: 'No guide. Hear the gates in your head.' },
+  { tol: 40, guide: false, tempo: 1, text: 'Full tempo and narrow gaps.' },
+];
+async function exGame(item) {
+  const P = item.params, notes = P.notes, last = notes[notes.length - 1], attempts = [], fast = V.K() < 1 ? 0.4 : 1;
+  const lo = Math.min(...notes.map(n => n.midi)), hi = Math.max(...notes.map(n => n.midi)), roll = ui.roll;
+  let lvl = 0, wins = 0;
+  ui.stage({ title: P.label, hint: 'You are the orange dot. Sing to move it: a higher note lifts it. Steer through each gap as its gate reaches you.',
+             chips: [['Lowest', noteName(lo), 'low'], ['Highest', noteName(hi), 'mine']] });
+  if (P.tutorial) ui.coach({ say: 'Sing a note and watch the orange dot: it rises when your pitch rises. Each gate is a note. Slide your voice so the dot goes through the gap. Stay quiet and the dot sinks.' });
+  for (let n = 1; n <= 6; n++) {
+    const L = GAME_LEVELS[lvl], bs = (60 / P.bpm) / L.tempo * fast;
+    roll.live(); roll.blind = false; roll.setTargets([]);
+    ui.hearables([{ label: 'Hear the notes', play: () => playTune(notes, bs), ms: (last.start + last.dur) * bs * 1000, kind: 'both' }, { label: 'First note', midis: [notes[0].midi], kind: 'mine' }]);
+    ui.status(`Level ${lvl + 1} of ${GAME_LEVELS.length}. ${L.text} Press Start.`, 'info');
+    if (await ui.choose([{ label: 'Start', kind: 'primary' }, { label: 'Skip', kind: 'ghost' }]) === 'Skip') return outcome(item, 'skipped', attempts);
+    ui.hearables(null);
+    const lead = 3 * V.K(), endTs = (last.start + last.dur) * bs, scorer = gameScorer(notes, bs, L.tol), t0 = performance.now();
+    const G = roll.game = { notes, bs, tol: L.tol, span: Math.max(14, hi - lo + 5), centre: (hi + lo) / 2, results: [], bird: notes[0].midi, silent: 0, final: false, endTs,
+                            time: () => G.final ? G.endTs : (performance.now() - t0) / 1000 - lead };
+    const stops = [], timers = L.guide ? notes.map(nn => setTimeout(() => stops.push(V.chord([nn.midi], Math.max(0.2, nn.dur * bs * 0.95))), (lead + nn.start * bs) * 1000)) : [];
+    ui.coach({ say: L.guide ? 'The notes sound as the gates arrive.' : 'No guide this time.' });
+    const rec = await V.record({ maxSeconds: lead + endTs + 8, onFrame: info => {
+      const ts = G.time(), i = scorer.feed(ts, info.m, info.dt);
+      const ref = i >= 0 ? notes[i] : notes.find(nn => nn.start * bs > ts) || last;
+      if (info.m === null) G.silent += info.dt; else { G.silent = 0; G.bird = info.m - 12 * Math.round((info.m - ref.midi) / 12); }
+      G.results = scorer.results();
+      ui.status(ts < 0 ? `Get ready… ${Math.ceil(-ts)}` : `Gate ${Math.min(notes.length, (i < 0 ? notes.findIndex(nn => nn.start * bs > ts) : i) + 1)} of ${notes.length}`, 'go');
+      return ts > endTs + 0.4;
+    } });
+    timers.forEach(clearTimeout); stops.forEach(sp => { try { sp(); } catch (e) {} });
+    G.final = true; G.results = scorer.results();
+    const per = G.results, hits = per.filter(x => x.hit).length, share = hits / notes.length, heardAny = per.some(x => x.heard);
+    const fo = P.focus != null ? per[P.focus] : null;
+    const hit = heardAny && share >= 0.7 && (!fo || fo.hit);
+    const a = { game: true, tune: P.tune || null, level: lvl + 1, tol: L.tol, guide: L.guide, tempo: L.tempo, hit, heard: heardAny, share, first_try: false,
+                notes: per.map(x => ({ midi: x.midi, note: x.note, heard: x.heard, cents: x.cents, hit: x.hit })), focus: fo ? { note: fo.note, hit: fo.hit, cents: fo.cents } : null };
+    attempts.push(a);
+    ui.status(!heardAny ? "I couldn't hear enough of you." : `${hit ? '✓ ' : ''}${hits} of ${notes.length} gates cleared${fo ? `. '${P.word}': ${fo.hit ? 'cleared' : 'missed'}` : ''}.`, hit ? 'good' : 'bad');
+    const coached = coachOn(item, a, rec, `game${lvl + 1}-${n}`, n);
+    if (hit) {
+      await coached; wins++;
+      if (lvl < GAME_LEVELS.length - 1) { lvl++; if (await ui.choose([{ label: `Level ${lvl + 1}`, kind: 'primary' }, { label: "That's enough", kind: 'ghost' }]) !== `Level ${lvl + 1}`) return outcome(item, 'hit', attempts); continue; }
+      return outcome(item, 'hit', attempts);
+    }
+    const pick = await ui.choose(['Try again', ...(lvl > 0 ? ['Easier'] : []), { label: 'Skip', kind: 'ghost' }]);
+    if (pick === 'Skip') return outcome(item, wins ? 'hit' : 'skipped', attempts);
+    if (pick === 'Easier') lvl--;
+  }
+  return outcome(item, wins ? 'hit' : 'missed', attempts);
+}
+
+const EXERCISES = { game: exGame, tune: exTune, siren: exSiren, match: exMatch, steady: exSteady, onset: exOnset, scale: exScale, harmony: exHarmony };

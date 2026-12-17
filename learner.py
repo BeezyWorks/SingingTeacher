@@ -87,7 +87,7 @@ def studio_events(path):
                 evs.append({"session": s, "task": "recall", "note": a["note"], "cents": a.get("cents"), "hit": bool(a.get("hit")),
                             "first_try": a.get("first_try", False), "wobble": a.get("wobble"), "start": a.get("start"), "end": a.get("end"),
                             "line": bool(a.get("line"))})
-        elif a["type"] == "tune":
+        elif a["type"] in ("tune", "game") and not a.get("guide"):
             for n in a.get("notes", []):
                 if n.get("heard") and n.get("cents") is not None:
                     evs.append({"session": s, "task": "recall", "note": n["midi"], "cents": n["cents"], "hit": bool(n.get("hit")), "first_try": False, "song": True})

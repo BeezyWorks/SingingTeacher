@@ -9,11 +9,12 @@ class Roll {
   resize() { const d = devicePixelRatio || 1, r = this.c.getBoundingClientRect(); this.c.width = Math.round(r.width * d); this.c.height = Math.round(r.height * d); this.d = d; }
   push(m) { if (this.blind) return; const now = performance.now(); this.hist.push({ t: now, m }); while (this.hist.length && now - this.hist[0].t > (this.seconds + 1) * 1000) this.hist.shift(); }
   setTargets(list) { this.targets = list; }
-  live() { this.frozen = null; this.hist = []; }
+  live() { this.frozen = null; this.hist = []; this.game = null; }
   // Shows a finished take, whole, against its target. `trace` is midi per 50 ms.
   freeze(trace, label) { this.frozen = { trace, label }; }
   draw() {
     const { g, c, d } = this, W = c.width, H = c.height; if (!W) return;
+    if (this.game) return this.drawGame();
     const span = 14, per = H / span, now = performance.now();
     const f = this.frozen, voiced = f ? f.trace.filter(m => m !== null) : this.hist.filter(p => now - p.t < 1500 && p.m !== null).map(p => p.m);
     const aim = voiced.length ? median(voiced) : (this.targets[0] ? this.targets.reduce((s, t) => s + t.midi, 0) / this.targets.length : (this.centre ?? 52));
@@ -55,5 +56,42 @@ class Roll {
     }
     if (this.blind) { g.fillStyle = 'rgba(14,16,32,.55)'; g.fillRect(X0, 0, W, H); g.fillStyle = '#c7ccf2'; g.font = `600 ${18 * d}px ui-rounded, system-ui`; g.textAlign = 'center';
       g.fillText('Line hidden. Just sing it.', (W + X0) / 2, H / 2); g.textAlign = 'left'; }
+  }
+
+  // Flappy-bird style: your voice is the dot, each note arrives as a gate whose gap is the note, and you steer through.
+  drawGame() {
+    const { g, c, d } = this, W = c.width, H = c.height, G = this.game, per = H / G.span, X0 = 48 * d, bx = X0 + 0.25 * (W - X0);
+    const ts = G.time(), pps = (W - bx) / 4, y = m => H / 2 - (m - G.centre) * per, now = performance.now(), dt = Math.min(0.1, (now - (this.last || now)) / 1000);
+    this.last = now;
+    g.clearRect(0, 0, W, H);
+    g.font = `${11 * d}px ui-rounded, system-ui`; g.textBaseline = 'middle';
+    for (let k = Math.floor(G.centre - G.span / 2); k <= Math.ceil(G.centre + G.span / 2); k++) {
+      const natural = ![1, 3, 6, 8, 10].includes(((k % 12) + 12) % 12);
+      g.strokeStyle = natural ? 'rgba(255,255,255,.06)' : 'rgba(255,255,255,.02)'; g.lineWidth = d;
+      g.beginPath(); g.moveTo(X0, y(k)); g.lineTo(W, y(k)); g.stroke();
+      if (natural) { g.fillStyle = 'rgba(190,196,235,.5)'; g.fillText(noteName(k), 8 * d, y(k)); }
+    }
+    G.notes.forEach((n, i) => {
+      const x1 = bx + (n.start * G.bs - ts) * pps, x2 = x1 + n.dur * G.bs * pps, a = Math.max(x1, X0), w = x2 - 4 * d - a;
+      if (w <= 0 || x1 > W) return;
+      const done = ts >= (n.start + n.dur) * G.bs, cur = ts >= n.start * G.bs && !done, res = G.results[i];
+      const col = done ? (res && res.hit ? '74,222,128' : '251,113,133') : cur ? '255,180,74' : '139,124,246';
+      const half = Math.max(G.tol / 100, 0.45) * per, top = y(n.midi) - half, bottom = y(n.midi) + half;
+      g.fillStyle = `rgba(${col},${done ? 0.3 : 0.24})`; g.strokeStyle = `rgba(${col},.95)`; g.lineWidth = 2 * d;
+      g.beginPath(); g.roundRect(a, -12 * d, w, Math.max(0, top + 12 * d), 8 * d); g.fill(); g.stroke();
+      g.beginPath(); g.roundRect(a, bottom, w, Math.max(0, H - bottom + 12 * d), 8 * d); g.fill(); g.stroke();
+      g.fillStyle = `rgb(${col})`; g.font = `700 ${12 * d}px ui-rounded, system-ui`; g.fillText(noteName(n.midi), a + 6 * d, top - 12 * d);
+    });
+    // the dot: sinks slowly while you are silent, like a bird that stops flapping
+    if (G.silent > 0.25 && !G.final) G.bird = Math.max(G.centre - G.span / 2 + 1, G.bird - 3 * dt);
+    this.by = this.by === undefined ? y(G.bird) : this.by + (y(G.bird) - this.by) * Math.min(1, dt * 18);
+    (this.trail = this.trail || []).push({ t: now, y: this.by }); while (this.trail.length && now - this.trail[0].t > 1200) this.trail.shift();
+    g.lineWidth = 4 * d; g.lineCap = 'round'; g.strokeStyle = 'rgba(255,180,74,.5)'; g.beginPath();
+    this.trail.forEach((p, k) => { const x = bx - (now - p.t) / 1000 * pps; k ? g.lineTo(x, p.y) : g.moveTo(x, p.y); }); g.stroke();
+    g.shadowColor = 'rgba(255,180,74,.8)'; g.shadowBlur = 14 * d; g.fillStyle = '#ffb44a';
+    g.beginPath(); g.arc(bx, this.by, 11 * d, 0, 7); g.fill(); g.shadowBlur = 0;
+    g.fillStyle = '#2a1500'; g.beginPath(); g.arc(bx + 4 * d, this.by - 3 * d, 2.5 * d, 0, 7); g.fill();
+    if (ts < 0 && !G.final) { g.fillStyle = 'rgba(14,16,32,.5)'; g.fillRect(X0, 0, W, H); g.fillStyle = '#fff'; g.font = `800 ${46 * d}px ui-rounded, system-ui`; g.textAlign = 'center';
+      g.fillText(String(Math.ceil(-ts)), (W + X0) / 2, H / 2); g.textAlign = 'left'; }
   }
 }
