@@ -51,6 +51,26 @@ const choose = (...labels) => new Promise(resolve => {
     return b;
   }));
 });
+// The mic stays open for the whole lesson. Between takes it drives the ambient pitch strip;
+// during a take, `tap` receives each chunk instead.
+let listener, tap = null, lastHeard = 0;
+document.head.insertAdjacentHTML('beforeend', '<style>#ambient{height:1.6em;color:#8889;font-variant-numeric:tabular-nums}#notice{color:#b45309;font-size:15px}</style>');
+$('big').insertAdjacentHTML('afterend', '<div id="ambient"></div>');
+$('say').insertAdjacentHTML('afterend', '<p id="notice"></p>');
+function listen() {
+  listener?.node.disconnect(); listener?.src.disconnect();
+  const src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(2048, 1, 1);
+  node.onaudioprocess = e => {
+    const d = e.inputBuffer.getChannelData(0);
+    $('meter').firstChild.style.width = Math.min(100, rmsOf(d) * 600) + '%';
+    if (tap) return tap(d.slice());
+    const f = yin(d, ctx.sampleRate, gate);
+    if (f) { lastHeard = Date.now(); const m = toMidi(f), cents = Math.round((m - Math.round(m)) * 100);
+      $('ambient').textContent = `♪ ${noteName(m)} ${cents >= 0 ? '+' : ''}${cents}¢`; }
+    else if (Date.now() - lastHeard > 500) $('ambient').textContent = '';
+  };
+  src.connect(node); node.connect(ctx.destination); listener = { src, node };
+}
 async function microphone() {
   const id = $('mic').value;
   if (stream && streamId === id) return;
@@ -62,7 +82,10 @@ async function microphone() {
     for (const d of await navigator.mediaDevices.enumerateDevices())
       if (d.kind === 'audioinput' && d.label) $('mic').add(new Option(d.label, d.deviceId));
   const builtIn = !id && [...$('mic').options].find(o => /MacBook.*Microphone/i.test(o.text) && !/default/i.test(o.text));
-  if (builtIn) { $('mic').value = builtIn.value; await microphone(); }
+  if (builtIn) { $('mic').value = builtIn.value; return microphone(); }
+  listen();
+  $('notice').textContent = /pods|bluetooth|beats/i.test(stream.getAudioTracks()[0].label)
+    ? 'Your microphone is your earbuds. Using them as the mic makes the sound thinner, so notes may play and record worse. The built-in mic works better.' : '';
 }
 function draw(midis, target) {
   const g = $('c').getContext('2d'), v = midis.filter(m => m !== null);
@@ -77,13 +100,12 @@ function draw(midis, target) {
 async function record(seconds, target, { onFrame, blind } = {}) {
   speaking?.stop();
   await microphone();
-  const src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(2048, 1, 1);
-  const chunks = [], live = [];
+  $('ambient').textContent = '';
+  const chunks = [], live = [], began = Date.now();
   let finish;
   const early = new Promise(r => finish = r);
-  node.onaudioprocess = e => {
-    const d = e.inputBuffer.getChannelData(0).slice(); chunks.push(d);
-    $('meter').firstChild.style.width = Math.min(100, rmsOf(d) * 600) + '%';
+  tap = d => {
+    chunks.push(d);
     const f = yin(d, ctx.sampleRate, gate);
     let m = f ? toMidi(f) : null;
     if (m !== null && target !== undefined) m -= 12 * Math.round((m - target) / 12);
@@ -92,13 +114,11 @@ async function record(seconds, target, { onFrame, blind } = {}) {
     if (onFrame) { if (onFrame(m, d.length / ctx.sampleRate, left)) finish(); }
     else status(`Recording, ${left} s left${m === null || blind ? '' : ` (${noteName(m)})`}`, 'recording');
   };
-  const began = Date.now();
   status(`Recording, ${seconds} s left`, 'recording');
-  src.connect(node); node.connect(ctx.destination);
   let timer;
   await Promise.race([choose("I'm done"), early,
     new Promise(r => timer = setTimeout(r, seconds * 1000))]);
-  clearTimeout(timer); $('meter').firstChild.style.width = '0'; node.disconnect(); src.disconnect(); $('buttons').replaceChildren(); status('Working it out…', 'busy');
+  tap = null; clearTimeout(timer); $('buttons').replaceChildren(); status('Working it out…', 'busy');
   await new Promise(r => setTimeout(r, 50)); // let that paint before the analysis
   const samples = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
   let o = 0; for (const c of chunks) { samples.set(c, o); o += c.length; }

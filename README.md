@@ -3,6 +3,8 @@
 A personal experiment in learning to sing, and eventually to harmonize, with an AI teacher.
 Pitch is measured by code in the browser; models are there to teach, not to be the tuner.
 
+See [PLAN.md](PLAN.md) for where this is going.
+
 ## So far
 
 - **Lesson 1** (`/lesson1.html`): a calibration lesson. It measures the room and mic, your speaking and comfortable notes and range,

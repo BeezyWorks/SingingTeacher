@@ -47,6 +47,19 @@ async function checkHeadphones(note) {
 }
 
 const hint = off => off === null ? 'Sing…' : off < -level.cents ? '↑ Higher' : off > level.cents ? '↓ Lower' : 'Hold it';
+// A clock that starts when you start singing, not when the button was pressed. `inner(m, dt, sung, t)` gets
+// `sung` = seconds since you began (null before). The window ends after `seconds` of singing, or `maxWait` in all.
+function onsetClock(seconds, inner, { startAfter = 0, maxWait = 20 } = {}) {
+  let t = 0, onset = null;
+  const handler = (m, dt) => {
+    t += dt;
+    if (onset === null && t >= startAfter && m !== null) onset = t;
+    const sung = onset === null ? null : t - onset;
+    return inner(m, dt, sung, t) || (sung !== null && sung >= seconds) || t > maxWait;
+  };
+  handler.onset = () => onset;
+  return handler;
+}
 const pause = seconds => new Promise(r => setTimeout(r, seconds * 1000));
 // The note plays once, a pause so it is not just carrying on, then you sing it from memory.
 // Blind by default: your voice and the target only appear afterwards. With `line`, they are live as well.
@@ -54,17 +67,19 @@ async function recall(note, name, { line = false } = {}) {
   status(''); coachBox(); draw([], line ? note : undefined);
   if (await choose('Start', 'Skip this note') !== 'Start') return null;
   speaking?.stop(); tone(note, 1.8);
-  const listen = 1.8, go = listen + 3, track = holdTracker(level);
-  let elapsed = 0, landed = false;
-  const samples = await record(go + 5, note, { blind: !line, onFrame(m, seconds) {
-    elapsed += seconds;
-    if (elapsed < listen) return status('Listen…', 'listen');
-    if (elapsed < go) return status(`Hold it in your head… ${Math.ceil(go - elapsed)}`, 'listen');
-    const r = track(m === null ? null : centsFrom(m, note), seconds);
-    status(line ? `Sing now! ${hint(r.off)}` : 'Sing now!', 'go');
+  const listen = 1.8, go = listen + 3, sing = 5, track = holdTracker(level);
+  let landed = false;
+  const clock = onsetClock(sing, (m, dt, sung, t) => {
+    if (t < listen) return status('Listen…', 'listen');
+    if (t < go) return status(`Hold it in your head… ${Math.ceil(go - t)}`, 'listen');
+    if (sung === null) return status('Sing now!', 'go');
+    const r = track(m === null ? null : centsFrom(m, note), dt);
+    status(line ? `Sing now! ${hint(r.off)}` : `Keep going… ${Math.max(0, Math.ceil(sing - sung))}`, 'go');
     return line && (landed = r.landed);
-  } });
-  const sung = midiTrack(samples.subarray(Math.floor(go * ctx.sampleRate)), ctx.sampleRate, gate);
+  }, { startAfter: go, maxWait: go + 12 });
+  const samples = await record(go + 30, note, { blind: !line, onFrame: clock });
+  const from = Math.max(0, (clock.onset() ?? go) - 0.15);
+  const sung = midiTrack(samples.subarray(Math.floor(from * ctx.sampleRate)), ctx.sampleRate, gate);
   const score = matchScore(sung, note);
   draw(sung.map(m => m === null || !score ? null : m - 12 * score.octave), note); // now you can see what you did
   await save(name, samples);

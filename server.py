@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Local server for the hearing test. Keeps the API key out of the browser."""
+import learner
 import base64, json, random, re, shutil, subprocess, threading, urllib.request, urllib.error
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -156,8 +157,10 @@ def teacher(folder, profile):
                   "'harmony' is holding a fifth or third above a sounding note, first with their own note also playing, "
                   "then without it; figures are percentages of time. cents are negative when flat. Software measured all "
                   "of it; you have not heard the audio. In under 80 words of plain spoken English, no lists or markdown: "
-                  "one real strength, then one thing to work on next." + NOTES_RULE + "\n"
-                  + json.dumps({"cold": profile.get("cold"), "harmony": profile.get("harmony")}))
+                  "one real strength, then one thing to work on next." + NOTES_RULE
+                  + "\nWhat you know about them: " + learner.for_coach(learner.build(ROOT / "results"))
+                  + "\nThis lesson: " + json.dumps({"cold": [{k: v for k, v in c.items() if k != "tries"} | {"tries": len(c.get("tries", []))} for c in profile.get("cold", [])],
+                                                  "harmony": profile.get("harmony")}))
     text, usage = chat(TEACHER, prompt)
     (folder / "teacher.json").write_text(json.dumps({"text": text, "usage": usage}, indent=1))
     reply = {"text": text}
@@ -193,6 +196,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, path.read_bytes(), "audio/mp4" if line else "audio/wav")
         if self.local() and self.path == "/progress":
             return self.send(200, json.dumps(progress()).encode())
+        if self.local() and self.path == "/learner":
+            return self.send(200, json.dumps(learner.build(ROOT / "results")).encode())
         if not self.local() or self.path not in FILES:
             return self.send(404, b"not found", "text/plain")
         name, kind = FILES[self.path]
@@ -249,7 +254,9 @@ class Handler(BaseHTTPRequestHandler):
                   "for example thinking the pitch higher before starting, humming first, relaxing the jaw, singing softer "
                   "on low notes, more air, a taller vowel, or starting the note with an 'm'. If they could not be heard, "
                   "say so and suggest the likely reason. At most 35 words, plain spoken English, no lists or markdown, "
-                  "no repeating the numbers." + NOTES_RULE + "\n" + json.dumps(body["result"]))
+                  "no repeating the numbers. Use what you know about this student, and do not repeat advice that has not worked."
+                  + NOTES_RULE + "\nWhat you know about them: " + learner.for_coach(learner.build(ROOT / "results"))
+                  + "\nThis try: " + json.dumps(body["result"]))
         text, usage = chat(TEACHER, prompt, clips)
         return {"text": text.strip()}
 
