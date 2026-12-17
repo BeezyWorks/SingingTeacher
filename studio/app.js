@@ -74,7 +74,7 @@ async function setup(homeNote) {
 }
 
 async function runLesson(plan) {
-  app.session = new Date().toISOString().replace(/\D/g, '').slice(0, 14); app.xp = 0; app.said = {}; app.gains = {}; app.range = null;
+  app.session = new Date().toISOString().replace(/\D/g, '').slice(0, 14); app.xp = 0; app.said = {}; app.gains = {}; app.range = null; app.rescued = false;
   const homeNote = Math.round(app.state.home ?? 51);
   try { await setup(homeNote); } catch (e) { alert('The microphone could not start: ' + e.message); return home(); }
   const roll = ui.sessionScreen();
@@ -89,6 +89,14 @@ async function runLesson(plan) {
     let r;
     try { r = await EXERCISES[item.type](item); } catch (e) { console.error(e); r = { id: item.id, type: item.type, title: item.title, result: 'error', hits: 0, tries: 0 }; ui.status('Something went wrong with that one: ' + e.message, 'bad'); await wait(2); }
     results.push(r);
+    // two cold exercises in a row: stop piling on difficulty and finish something the voice can do
+    const cold = results.slice(-2).length === 2 && results.slice(-2).every(x => x.tries > 0 && x.hits === 0);
+    if (cold && plan.easy_win && !app.rescued && i < items.length - 1) {
+      app.rescued = true; ui.hearables(null); roll.setTargets([]); roll.live();
+      ui.stage({ title: 'A quick win', hint: 'That was a tough stretch. Here is one you can do.', chips: [] });
+      ui.status('Up next', 'info'); const say = "Those were hard. Let's do one that is yours, then carry on."; ui.coach({ say }); spoken(say);
+      if (await ui.choose([{ label: 'Begin', kind: 'primary' }, { label: 'Skip', kind: 'ghost' }]) === 'Begin') { V.stopSpeech(); results.push(await EXERCISES.match(plan.easy_win)); }
+    }
   }
   ui.progress(items.length, items.length); ui.hearables(null); ui.clearActions(); ui.stage({ title: 'Lesson over', hint: '', chips: [] });
   ui.status('Your coach is looking back over the session', 'busy'); ui.coach({ loading: true });

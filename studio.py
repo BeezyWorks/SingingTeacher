@@ -29,7 +29,7 @@ def level_bounds(xp):
 
 def empty_state():
     return {"xp": 0, "skills": {k: {"xp": 0} for k in SKILLS}, "streak": {"days": 0, "last": None},
-            "sessions": [], "today": None, "spend": 0.0, "range_seen": None, "tune_shift": {}}
+            "sessions": [], "today": None, "spend": 0.0, "range_seen": None, "tune_shift": {}, "difficulty": {}}
 
 
 def load(root):
@@ -107,8 +107,9 @@ def menu(lp, home, rng, state, tunes=None):
                     "reason": "your easier interval" if iv == interval else "the harder interval, after the easy one"})
 
     e0 = learner.midi(easy[0])
+    diff = state.get("difficulty") or {}
     out.append({"id": "game-intro", "type": "game", "skill": "pitch", "minutes": 4,
-                "params": {"bpm": 80, "label": "Steer through the gates", "tutorial": True, "focus": None, "word": None,
+                "params": {"start_level": diff.get("game-intro", {}).get("level", 0), "bpm": 80, "label": "Steer through the gates", "tutorial": True, "focus": None, "word": None,
                            "notes": [{"midi": e0 + d, "start": float(i), "dur": 1.0} for i, d in enumerate([0, 2, 4, 2, 0, 4, 2, 0])]},
                 "title": "Pitch game: steer through the gates",
                 "reason": "a game version of matching notes: your voice flies the dot through the gaps, four levels from easy to hard"})
@@ -126,10 +127,11 @@ def tune_shift(t, state, rng, easy, home):
     return tunelib.fit(t, low, high, {learner.midi(n) for n in easy if isinstance(n, str)}, home)
 
 
-def game_item(t, p, notes, shift, focus, what):
+def game_item(t, p, notes, shift, focus, what, diff=None):
+    diff = diff or {}
     ns = notes[p["from"]:p["to"]]
     return {"id": f"game-{t['id']}", "type": "game", "skill": "song", "minutes": 4,
-            "params": {"tune": t["id"], "bpm": t["bpm"], "shift": shift, "label": f"{t['title']}: steer through {what}",
+            "params": {"start_level": diff.get(f"game-{t['id']}", {}).get("level", 0), "tune": t["id"], "bpm": t["bpm"], "shift": shift, "label": f"{t['title']}: steer through {what}",
                        "focus": focus[0] if focus else None, "word": focus[1] if focus else None,
                        "notes": [{**n, "start": round(n["start"] - ns[0]["start"], 3)} for n in ns]},
             "title": f"Pitch game: {t['title']}, {what}", "reason": f"play {what} as gates once you know it, to sharpen pitch and timing"}
@@ -139,11 +141,13 @@ def song_items(t, lp, home, rng, state):
     easy = (lp.get("start_with") or {}).get("easiest_notes") or []
     shift = tune_shift(t, state, rng, easy, home)
     notes = tunelib.shifted(t, shift)
+    diff = state.get("difficulty") or {}
+    tempo_of = lambda i: diff.get(i, {}).get("tempo")
     f = t["focus"]
     if f is None:
-        gi = game_item(t, t["phrases"][0], notes, shift, None, "line 1")
+        gi = game_item(t, t["phrases"][0], notes, shift, None, "line 1", diff)
         return [gi] + [{"id": f"song-{t['id']}-p{k + 1}", "type": "tune", "skill": "song", "minutes": 3,
-                     "params": {"tune": t["id"], "bpm": t["bpm"], "shift": shift, "word": None, "focus": None, "label": p["label"],
+                     "params": {"start_tempo": tempo_of(f"song-{t['id']}-p{k + 1}"), "tune": t["id"], "bpm": t["bpm"], "shift": shift, "word": None, "focus": None, "label": p["label"],
                                 "notes": [{**n, "start": round(n["start"] - notes[p["from"]]["start"], 3)} for n in notes[p["from"]:p["to"]]]},
                      "title": f"{t['title']}: {p['label'].lower()}", "reason": f"line {k + 1} of {len(t['phrases'])} of {t['title']}, {len(notes[p['from']:p['to']])} notes"}
                     for k, p in enumerate(t["phrases"])]
@@ -153,11 +157,11 @@ def song_items(t, lp, home, rng, state):
     common = {"tune": t["id"], "bpm": t["bpm"], "shift": shift}
     key = f"the tune is in a key that puts '{word}' on {learner.name(fnote)}"
     items = [
-        game_item(t, ph, notes, shift, (fi - ph["from"], word), f"the line with '{word}'"),
+        game_item(t, ph, notes, shift, (fi - ph["from"], word), f"the line with '{word}'", diff),
         {"id": f"song-{t['id']}-note", "type": "match", "skill": "pitch", "minutes": 3, "params": {"note": fnote},
          "title": f"Find the '{word}' note, {learner.name(fnote)}", "reason": f"step one toward '{word}': just the note. {key}"},
         {"id": f"song-{t['id']}-step", "type": "tune", "skill": "song", "minutes": 3,
-         "params": {**common, "notes": rel(max(ph['from'], fi - 2), fi + 1), "focus": min(2, fi - ph['from']), "word": word, "label": f"the step into '{word}'"},
+         "params": {**common, "start_tempo": tempo_of(f"song-{t['id']}-step"), "notes": rel(max(ph['from'], fi - 2), fi + 1), "focus": min(2, fi - ph['from']), "word": word, "label": f"the step into '{word}'"},
          "title": f"The step into '{word}'", "reason": f"the two notes before '{word}', then '{word}' itself"},
         {"id": f"song-{t['id']}-hold", "type": "steady", "skill": "steady", "minutes": 2, "params": {"note": fnote},
          "title": f"Hold {learner.name(fnote)} steady", "reason": f"'{word}' is held for a couple of beats, so practise holding it"},
@@ -165,7 +169,7 @@ def song_items(t, lp, home, rng, state):
     for k, p in enumerate(t["phrases"]):
         has = k == f["phrase"]
         items.append({"id": f"song-{t['id']}-p{k + 1}", "type": "tune", "skill": "song", "minutes": 4,
-                      "params": {**common, "notes": rel(p["from"], p["to"]), "focus": fi - p["from"] if has else None, "word": word, "label": p["label"]},
+                      "params": {**common, "start_tempo": tempo_of(f"song-{t['id']}-p{k + 1}"), "notes": rel(p["from"], p["to"]), "focus": fi - p["from"] if has else None, "word": word, "label": p["label"]},
                       "title": f"Sing: \u201c{p['label']}\u201d" + (f" (with '{word}')" if has else ""),
                       "reason": f"the line with '{word}' in context" if has else f"line {k + 1} of {t['title']}"})
     return items
@@ -244,7 +248,7 @@ def apply_attempt(state, a):
     return skill, xp
 
 
-def finish_session(state, session, items_done, xp, cost, today=None):
+def finish_session(state, session, items_done, xp, cost, today=None, results=None):
     today = today or date.today()
     last = state["streak"]["last"]
     if last == today.isoformat():
@@ -254,7 +258,8 @@ def finish_session(state, session, items_done, xp, cost, today=None):
     else:
         state["streak"]["days"] = 1
     state["streak"]["last"] = today.isoformat()
-    state["sessions"].append({"id": session, "date": today.isoformat(), "items": items_done, "xp": xp, "cost": round(cost, 4)})
+    state["sessions"].append({"id": session, "date": today.isoformat(), "items": items_done, "xp": xp, "cost": round(cost, 4),
+                              "results": [{k: r.get(k) for k in ("id", "result", "hits", "tries")} for r in (results or [])]})
     state["spend"] = round(state.get("spend", 0) + cost, 4)
     state["sessions"] = state["sessions"][-60:]
 
@@ -305,3 +310,23 @@ def maybe_raise_key(state, root, t, rng, item_id, shift):
     with open(path, "a") as fh:
         fh.write(json.dumps({"item": item_id, "type": "key-change", "hit": False, "ts": int(time.time())}) + "\n")
     return shift + 1
+
+
+def record_difficulty(state, item_id, a):
+    """Remember where the student got to, so the next lesson starts there and not at the beginning."""
+    d = state.setdefault("difficulty", {}).setdefault(item_id, {})
+    if a.get("game"):
+        level = int(a.get("level", 1)) - 1
+        d["level"] = min(3, level + 1) if a.get("hit") else level
+    elif a.get("tempo") is not None:
+        d["tempo"] = round(min(1.0, a["tempo"] + (0.15 if a.get("hit") else 0)), 2)
+    return d
+
+
+def recent_sessions(state, n=3):
+    """The last few lessons in a line each, for the planner."""
+    out = []
+    for s in state.get("sessions", [])[-n:]:
+        rs = s.get("results") or []
+        out.append({"date": s["date"], "xp": s["xp"], "results": [f"{r['id']}: {r['result']} ({r['hits']}/{r['tries']})" for r in rs]})
+    return out

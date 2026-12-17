@@ -336,6 +336,10 @@ class Handler(BaseHTTPRequestHandler):
                   + "\nTheir levels: " + json.dumps({k: v["level"] for k, v in studio.view(state)["skills"].items()})
                   + ("\nLast time you said to focus on: " + state["next_focus"] if state.get("next_focus") else "")
                   + goal_text(state)
+                  + "\nHow their last lessons went (id: result (hits/tries)): " + json.dumps(studio.recent_sessions(state))
+                  + "\nCalibrate to where they are: pick exercises they succeed at roughly half to four fifths of the time, drop anything they have "
+                    "mastered (cleared first try, repeatedly), bring back notes or lines they have not practised lately, and never stack several "
+                    "things that have failed in a row. Exercises of the same kind may repeat if they are still shaky."
                   + "\nMenu: " + json.dumps(asked))
         session = body.get("session", "")
         raw, intro = None, "Here's a steady session built around what has been easy for you."
@@ -347,7 +351,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             print("plan:", e)
         chosen = studio.validate_plan(raw, items) or studio.fallback_plan(items)
-        plan = {"intro": intro, "items": [studio.WARMUP] + chosen}
+        easy = next((i for i in items if i["id"].startswith("match-easy")), None)
+        plan = {"intro": intro, "items": [studio.WARMUP] + chosen, "easy_win": easy}
         state["today"] = {"date": time.strftime("%Y-%m-%d"), "plan": plan}
         studio.save(ROOT, state)
         return {"plan": plan}
@@ -368,6 +373,9 @@ class Handler(BaseHTTPRequestHandler):
         skill, xp = studio.apply_attempt(state, {**a, "type": item["type"]})
         studio.save(ROOT, state)
         studio.log_attempt(ROOT, {**a, "session": session, "ts": int(time.time()), "type": item["type"], "item": item["id"]})
+        if item["type"] in ("tune", "game"):
+            studio.record_difficulty(state, item["id"], a)
+            studio.save(ROOT, state)
         raised = None
         if item["type"] == "tune" and item["id"].endswith("-p2"):
             t = next((x for x in tunes.load_all(ROOT) if x["id"] == item.get("tune")), None)
@@ -426,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
             wrap = studio.parse_json(text) or {"say": text.strip(), "next": ""}
         except Exception as e:
             print("wrap-up:", e)
-        studio.finish_session(state, session, len(body.get("results", [])), int(body.get("xp", 0)), cost)
+        studio.finish_session(state, session, len(body.get("results", [])), int(body.get("xp", 0)), cost, results=body.get("results"))
         if wrap.get("next"):
             state["next_focus"] = str(wrap["next"])[:120]
         studio.save(ROOT, state)

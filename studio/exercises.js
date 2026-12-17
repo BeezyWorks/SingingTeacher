@@ -325,7 +325,7 @@ function alignNotes(trace, notes) {
 
 async function exTune(item) {
   const P = item.params, notes = P.notes, last = notes[notes.length - 1], focusIdx = P.focus, attempts = [];
-  let tempo = BASE_TEMPO, line = false;
+  let tempo = P.start_tempo || BASE_TEMPO, line = false;
   const fast = V.K() < 1 ? 0.4 : 1;
   const bsOf = () => (60 / P.bpm) / tempo * fast, span = n => (n.start + n.dur);
   const fnote = focusIdx != null ? notes[focusIdx] : null;
@@ -418,7 +418,7 @@ const GAME_LEVELS = [
 async function exGame(item) {
   const P = item.params, notes = P.notes, last = notes[notes.length - 1], attempts = [], fast = V.K() < 1 ? 0.4 : 1;
   const lo = Math.min(...notes.map(n => n.midi)), hi = Math.max(...notes.map(n => n.midi)), roll = ui.roll;
-  let lvl = 0, wins = 0;
+  let lvl = Math.min(GAME_LEVELS.length - 1, P.start_level || 0), wins = 0;
   ui.stage({ title: P.label, hint: 'You are the orange dot. Sing to move it: a higher note lifts it. Steer through each gap as its gate reaches you.',
              chips: [['Lowest', noteName(lo), 'low'], ['Highest', noteName(hi), 'mine']] });
   if (P.tutorial) ui.coach({ say: 'Sing a note and watch the orange dot: it rises when your pitch rises. Each gate is a note. Slide your voice so the dot goes through the gap. Stay quiet and the dot sinks.' });

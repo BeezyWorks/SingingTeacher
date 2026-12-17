@@ -65,5 +65,30 @@ class Studio(unittest.TestCase):
         self.assertEqual(p["harmony"]["third"]["alone"]["on_your_note_pct"], 80)
 
 
+class TestAdapting(unittest.TestCase):
+    def test_game_level_is_remembered(self):
+        st = studio.empty_state()
+        self.assertEqual(studio.record_difficulty(st, "game-x", {"game": True, "level": 2, "hit": True})["level"], 2)   # cleared level 2: start level 3
+        self.assertEqual(studio.record_difficulty(st, "game-x", {"game": True, "level": 3, "hit": False})["level"], 2)  # missed level 3: stay on it
+        self.assertEqual(studio.record_difficulty(st, "game-y", {"game": True, "level": 4, "hit": True})["level"], 3)   # never past the top
+
+    def test_tempo_is_remembered_and_capped(self):
+        st = studio.empty_state()
+        self.assertEqual(studio.record_difficulty(st, "song-x-p1", {"tempo": 0.6, "hit": True})["tempo"], 0.75)
+        self.assertEqual(studio.record_difficulty(st, "song-x-p1", {"tempo": 0.95, "hit": True})["tempo"], 1.0)
+        self.assertEqual(studio.record_difficulty(st, "song-x-p1", {"tempo": 0.7, "hit": False})["tempo"], 0.7)
+
+    def test_menu_starts_where_you_left_off(self):
+        st = studio.empty_state(); st["difficulty"] = {"game-intro": {"level": 2}}
+        lp = {"start_with": {"easiest_notes": ["A2"], "hardest_notes": []}, "notes": {}}
+        item = next(i for i in studio.menu(lp, 51, {"low": 41, "high": 65}, st) if i["id"] == "game-intro")
+        self.assertEqual(item["params"]["start_level"], 2)
+
+    def test_recent_sessions_for_the_planner(self):
+        st = studio.empty_state()
+        studio.finish_session(st, "s1", 1, 5, 0.1, results=[{"id": "match-E3", "result": "missed", "hits": 0, "tries": 4}])
+        self.assertEqual(studio.recent_sessions(st)[0]["results"], ["match-E3: missed (0/4)"])
+
+
 if __name__ == "__main__":
     unittest.main()

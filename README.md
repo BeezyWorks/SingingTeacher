@@ -52,3 +52,9 @@ entry in `tunes.py`.
 `exGame` in `studio/exercises.js` (drawn by `Roll.drawGame`): your voice is a dot, each note of a tune line is a gate, and you
 steer through the gap as it reaches you. Four levels (wide gaps with each note sounding, down to narrow gaps, no guide, full
 tempo). Scoring is `gameScorer`, time spent inside the gap per gate (`node test_game.js`). The coach offers an intro game and one per tune.
+
+## Tailoring
+
+Each lesson is planned from the learner profile plus how the last three lessons went (`studio.recent_sessions`). Games and song
+lines remember where you got to (`state.difficulty`, `record_difficulty`) and start there. Two cold exercises in a row swap in
+an easy win from the plan's `easy_win` before carrying on.
