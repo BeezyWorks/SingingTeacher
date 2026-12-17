@@ -175,6 +175,15 @@ def song_items(t, lp, home, rng, state):
     return items
 
 
+_DURATION = re.compile(r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|half an?)\s*(-|\s)?(minutes?|mins?|seconds?|hours?)\b|\bfor (a|an) (minute|while|few minutes)\b", re.I)
+
+
+def no_duration(text, fallback):
+    """The app does not time an exercise: you stay on it until it is clean or you move on. So a note that promises a length of
+    time ('spend nine minutes') would be untrue; fall back to the plain reason instead."""
+    return fallback if _DURATION.search(text or "") else text
+
+
 def validate_plan(raw, items):
     """Keep only ids that really exist, in the order the coach chose; None if nothing usable."""
     by_id = {i["id"]: i for i in items}
@@ -183,7 +192,7 @@ def validate_plan(raw, items):
         i = by_id.get(entry.get("id"))
         if i and i["id"] not in seen:
             seen.add(i["id"])
-            chosen.append({**i, "coach_note": str(entry.get("note", ""))[:160]})
+            chosen.append({**i, "coach_note": no_duration(str(entry.get("note", ""))[:160], i["reason"])})
     return chosen[:7] or None
 
 

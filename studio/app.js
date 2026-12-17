@@ -24,7 +24,7 @@ async function home() {
         h('button', { class: 'btn ghost', text: 'Plan a different one', onclick: makePlan })));
   } else {
     planCard.append(h('h3', { text: 'Voice coach' }), h('h1', { text: st.sessions.length ? 'Ready for today?' : 'Welcome' }),
-      h('p', { class: 'mute', text: 'Your coach looks at what has been easy and what has been hard, and builds today\'s lesson from that. About 25 minutes. Headphones on.' }),
+      h('p', { class: 'mute', text: 'Your coach looks at what has been easy and what has been hard, and builds today\'s lesson from that. Plan on 30 to 40 minutes, but you stay on each exercise as long as you need. Headphones on.' }),
       h('div', { class: 'row' }, h('button', { class: 'btn primary', text: "Plan today's lesson", onclick: makePlan })));
   }
   const voice = h('section', { class: 'card' }, h('h3', { text: 'What the coach knows about you' }));
@@ -96,7 +96,7 @@ async function runLesson(plan) {
   const results = [], items = plan.items;
   for (const [i, item] of items.entries()) {
     ui.progress(i, items.length);
-    ui.stage({ title: item.title, hint: `${item.minutes} min`, chips: [] }); ui.hearables(null); roll.setTargets([]); roll.live();
+    ui.stage({ title: item.title, hint: `Usually about ${item.minutes} min. Take as long as you need.`, chips: [] }); ui.hearables(null); roll.setTargets([]); roll.live();
     ui.status('Up next', 'info'); ui.coach({ say: item.coach_note || item.reason }); spoken(item.coach_note || item.reason);
     if (await ui.choose([{ label: 'Begin', kind: 'primary' }, { label: 'Skip this one', kind: 'ghost' }, { label: 'End the lesson', kind: 'ghost' }]) === 'End the lesson') break;
     V.stopSpeech();

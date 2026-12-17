@@ -91,5 +91,18 @@ class TestAdapting(unittest.TestCase):
         self.assertEqual(studio.recent_sessions(st)[0]["results"], ["match-E3: missed (0/4)"])
 
 
+class TestNoDurations(unittest.TestCase):
+    def test_made_up_times_are_replaced(self):
+        items = [{"id": "a", "reason": "line two of the tune"}]
+        for said in ("Spend nine minutes making line two feel familiar.", "Take ten minutes on this.", "Work on it for 5 mins.", "Give it a few minutes for a while"):
+            plan = studio.validate_plan({"items": [{"id": "a", "note": said}]}, items)
+            self.assertEqual(plan[0]["coach_note"], "line two of the tune", said)
+
+    def test_ordinary_notes_survive(self):
+        items = [{"id": "a", "reason": "r"}]
+        plan = studio.validate_plan({"items": [{"id": "a", "note": "You nailed line one twice, so line two is next."}]}, items)
+        self.assertEqual(plan[0]["coach_note"], "You nailed line one twice, so line two is next.")
+
+
 if __name__ == "__main__":
     unittest.main()

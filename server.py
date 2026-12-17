@@ -318,6 +318,9 @@ class Handler(BaseHTTPRequestHandler):
     def api_state(self):
         state, lp, home, rng = studio_state()
         today = state.get("today")
+        if today:
+            for it in today["plan"]["items"]:
+                it["coach_note"] = studio.no_duration(it.get("coach_note", ""), it.get("reason", ""))
         return {"studio": studio.view(state), "learner": lp, "home": home, "range": rng,
                 "plan": today["plan"] if today and today["date"] == time.strftime("%Y-%m-%d") else None,
                 "month_spend": studio.month_spend(state), "has_key": bool(key()),
@@ -330,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
         prompt = ("You are a warm, expert voice coach planning today's practice for an adult beginner whose goal is to harmonize "
                   "in synagogue as a good amateur. Choose 4 or 5 exercises from the menu, 30 to 40 minutes in all, in a good order. Go deep, not wide: song lines and games can be repeated until clean, so give them time: "
                   "start with something they can do (confidence), put the hard notes in the middle, harmony after, finish on "
-                  "something satisfying. Never invent an id. Reply with ONLY JSON: "
+                  "something satisfying. Never invent an id. Never mention minutes, seconds or any length of time: the student stays on an exercise until it is clean and decides when to move on. Reply with ONLY JSON: "
                   '{"intro": "what today is about, at most 40 words, spoken to the student", '
                   '"items": [{"id": "...", "note": "why this one, at most 14 words, spoken to the student"}]}'
                   "\nWhat you know about them: " + learner.for_coach(lp)
