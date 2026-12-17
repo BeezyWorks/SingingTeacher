@@ -2,40 +2,34 @@
 const level = LEVELS[1];
 const profile = { lesson: 3, session, takes: {}, cold: [], harmony: [] };
 
-// One try from memory, with a pause between hearing and singing.
-async function recall(note, name) {
-  for (;;) {
-    status(''); draw([]);
-    if (await choose('Hear the note', 'Skip') === 'Skip') return null;
-    speaking?.stop(); tone(note, 1.8); status('Listen…', 'busy');
-    await new Promise(r => setTimeout(r, 2200));
-    status('Keep it in your head. Wait…', 'busy');
-    await new Promise(r => setTimeout(r, 3000));
-    const samples = await record(4, note, { blind: true });
-    const track = midiTrack(samples, ctx.sampleRate, gate), score = matchScore(track, note);
-    if (!score) { status("I didn't get enough sound. Try again."); continue; }
-    draw(track.map(m => m === null ? null : m - 12 * score.octave), note);
-    await save(name, samples);
-    const off = score.median_cents_off, hit = Math.abs(off) <= level.cents;
-    status(hit ? `✓ Got it, ${Math.abs(off)} cents out.` : `${Math.abs(off)} cents ${way(off)}. Let's work on it.`);
-    await choose('Next');
-    return { hit, cents_off: off };
-  }
-}
 async function coldRound(notes) {
   for (const [i, note] of notes.entries()) {
-    $('step').textContent = `Part 1: cold note ${i + 1} of ${notes.length}`;
+    $('step').textContent = `Part 1: note ${i + 1} of ${notes.length}`;
     $('title').textContent = 'From memory'; $('big').textContent = noteName(note);
-    $('say').textContent = 'Hear it once, wait until recording starts, then sing it and hold it.';
-    const entry = { note: noteName(note), memory: await recall(note, `cold-${i + 1}`) };
-    profile.cold.push(entry);
-    for (let round = 1; round <= 2 && entry.memory && !(entry.retry ?? entry.memory).hit; round++) {
-      $('title').textContent = 'Practise it';
-      await guided(note, `practice-${i + 1}-${round}`);
-      $('title').textContent = 'Now from memory again';
-      $('say').textContent = 'Same note. Hear it, wait, sing.';
-      entry.retry = await recall(note, `retry-${i + 1}-${round}`) ?? entry.memory;
+    const entry = { note: noteName(note), tries: [] };
+    let line = false;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      $('say').textContent = line ? 'Press Start. Your voice and the line will show as you sing.'
+        : 'Press Start. Hear the note once, wait, and sing it when it turns green. No line this time.';
+      const r = await recall(note, `cold-${i + 1}-${attempt + 1}`, { line });
+      if (r === null) { entry.skipped = true; break; }
+      entry.tries.push({ ...r, name: undefined });
+      status(describeRecall(r));
+      if (r.hit) { await pause(1.2); break; }
+      askCoach(note, r, entry.tries.length);
+      const struggling = !line && entry.tries.length >= 2;
+      const pick = await choose(...(struggling ? ['Show me the line', 'Try again'] : ['Try again', 'Show me the line']),
+        'Practise with the guide', 'Skip this note');
+      if (pick === 'Skip this note') { entry.skipped = true; break; }
+      if (pick === 'Show me the line') line = true;
+      if (pick === 'Practise with the guide') {
+        $('title').textContent = 'Practise it';
+        await guided(note, `practice-${i + 1}-${attempt + 1}`);
+        $('title').textContent = 'From memory'; coachBox();
+      }
     }
+    entry.hit = entry.tries.some(t => t.hit);
+    profile.cold.push(entry);
   }
 }
 // Plays the other note, then yours, then both, so you know what you are aiming for.
@@ -82,7 +76,7 @@ async function lesson() {
   profile.mic = stream.getAudioTracks()[0].label;
   await checkHeadphones(home);
 
-  await coldRound(coldNotes(progress.notes, home));
+  await coldRound(coldNotes(progress.notes, home, 6, progress.range));
 
   const rounds = [[home - 4, 7, 'fifth'], [home - 4, 4, 'third'], [home - 2, 7, 'fifth'], [home - 2, 4, 'third']];
   for (const [i, [root, up, interval]] of rounds.entries()) {
@@ -96,7 +90,7 @@ async function lesson() {
   }
 
   const held = profile.harmony.filter(h => h.alone?.held).length;
-  const got = profile.cold.filter(c => (c.retry ?? c.memory)?.hit).length;
+  const got = profile.cold.filter(c => c.hit).length;
   $('title').textContent = 'Lesson over'; $('step').textContent = ''; $('big').textContent = ''; draw([]);
   $('say').textContent = `You ended with ${got} of ${profile.cold.length} cold notes, and held your own in ${held} of ${rounds.length} harmonies.`;
   status('Your teacher is thinking…', 'busy');

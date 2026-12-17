@@ -104,9 +104,10 @@ def progress():
     path = ROOT / "results" / "progress.json"
     state = json.loads(path.read_text()) if path.exists() else {"level": 0, "history": []}
     for p in sorted((ROOT / "results").glob("lesson-*/profile.json"), reverse=True):
-        note = json.loads(p.read_text()).get("comfortable_note")
-        if note:
-            state["comfortable_note"] = note
+        profile = json.loads(p.read_text())
+        if profile.get("comfortable_note"):
+            state["comfortable_note"] = profile["comfortable_note"]
+            state["range"] = profile.get("range")
             break
     state["notes"] = note_history()
     return state
@@ -118,9 +119,16 @@ def note_history():
     for p in sorted((ROOT / "results").glob("lesson-*/profile.json")):
         profile = json.loads(p.read_text())
         results = [(m["note"], m["median_cents_off"]) for m in profile.get("matches", [])]
-        for n in profile.get("notes", []) + profile.get("cold", []):
+        for n in profile.get("notes", []):
             if n.get("memory"):
                 results.append((n["note"], n["memory"]["cents_off"]))
+        for n in profile.get("cold", []):
+            if n.get("tries"):  # the last heard try is where the student ended up
+                heard = [t["cents_off"] for t in n["tries"] if t.get("cents_off") is not None]
+                if heard:
+                    results.append((n["note"], heard[-1]))
+            elif n.get("memory") and n["memory"].get("cents_off") is not None:
+                results.append((n["note"], (n.get("retry") or n["memory"])["cents_off"]))
         for name, cents in results:
             latest[12 * (int(name[-1]) + 1) + names.index(name[:-1])] = cents
     return latest
@@ -174,6 +182,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         line = re.fullmatch(r"/audio/(\w+)\.m4a", self.path)
         said = re.fullmatch(r"/speech/(\d{14})", self.path)
+        voice = re.fullmatch(r"/voice/(\d{14})/(\d+)", self.path)
+        if self.local() and voice:
+            path = ROOT / "results" / f"lesson-{voice[1]}" / f"voice-{voice[2]}.wav"
+            if path.exists():
+                return self.send(200, path.read_bytes(), "audio/wav")
         if self.local() and (line or said):
             path = ROOT / "audio" / f"{line[1]}.m4a" if line else ROOT / "results" / f"lesson-{said[1]}" / "teacher.wav"
             if path.exists():
@@ -186,7 +199,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, (ROOT / name).read_bytes(), kind)
 
     def do_POST(self):
-        routes = {"/judge": self.judge, "/take": self.take, "/tone": self.tone, "/teacher": self.teach, "/progress": self.advance}
+        routes = {"/judge": self.judge, "/take": self.take, "/tone": self.tone, "/teacher": self.teach, "/progress": self.advance,
+                  "/coach": self.coach, "/voice": self.voice}
         if not self.local() or self.path not in routes or self.headers.get("Content-Type") != "application/json":
             return self.send(404, b"{}")
         try:
@@ -194,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
             if length > 20_000_000:
                 raise ValueError("too large")
             body = json.loads(self.rfile.read(length))
-            if self.path not in ("/take", "/progress") and not key():
+            if self.path not in ("/take", "/progress", "/voice") and not key():
                 raise ValueError("Add your OpenRouter key to .env")
             self.send(200, json.dumps(routes[self.path](body)).encode())
         except Exception as e:
@@ -213,12 +227,38 @@ class Handler(BaseHTTPRequestHandler):
         state = progress()
         state.pop("comfortable_note", None)
         state.pop("notes", None)
+        state.pop("range", None)
         if "level" in body:
             state["level"] = int(body["level"])
         state["history"].append({**body["entry"], "date": time.strftime("%Y-%m-%d %H:%M")})
         (ROOT / "results").mkdir(exist_ok=True)
         (ROOT / "results" / "progress.json").write_text(json.dumps(state, indent=1))
         return {}
+
+    def coach(self, body):
+        folder = session_dir(body["session"])
+        name = str(body["name"])
+        if not re.fullmatch(r"[a-z0-9-]+", name):
+            raise ValueError("bad name")
+        clip = folder / f"{name}.wav"
+        clips = [("", base64.b64encode(clip.read_bytes()).decode())] if clip.exists() else []
+        prompt = ("You are a warm, direct singing teacher coaching a beginner, one note at a time. They tried to sing "
+                  f"{body['note']} from memory, after hearing it once. Attempt number {body['attempts']}. Software measured "
+                  "the pitch (cents are negative when flat; start and end are the first and last third of the note); "
+                  "the audio of their try is attached. Give ONE concrete physical thing to change for the next try, "
+                  "for example thinking the pitch higher before starting, humming first, relaxing the jaw, singing softer "
+                  "on low notes, more air, a taller vowel, or starting the note with an 'm'. If they could not be heard, "
+                  "say so and suggest the likely reason. At most 35 words, plain spoken English, no lists or markdown, "
+                  "no repeating the numbers." + NOTES_RULE + "\n" + json.dumps(body["result"]))
+        text, usage = chat(TEACHER, prompt, clips)
+        return {"text": text.strip()}
+
+    def voice(self, body):
+        folder = session_dir(body["session"])
+        n = str(int(time.time() * 1000))
+        if not speak(str(body["text"])[:600], folder / f"voice-{n}.wav"):
+            raise RuntimeError("no voice")
+        return {"audio": f"/voice/{body['session']}/{n}"}
 
     def tone(self, body):
         return {"results": tone_test(session_dir(body["session"]))}

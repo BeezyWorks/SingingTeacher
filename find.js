@@ -2,23 +2,17 @@
 let level, home, total = 0, streak = 0;
 const profile = { lesson: 2, session, takes: {}, notes: [] };
 
-// The note plays and stops; no line until you have finished.
+// The note plays and stops; then you find it again. Your line is visible, the guide is not.
 async function fromMemory(note, name) {
-  $('say').textContent = 'Now from memory. Listen, then sing the same note and hold it. No peeking until you finish.';
-  status(''); draw([]);
+  $('say').textContent = 'Now from memory. Press Start, hear the note, wait, and sing it when it turns green.';
   for (;;) {
-    if (await choose('Hear the note, then sing', 'Skip') === 'Skip') return null;
-    speaking?.stop(); tone(note, 1.8); status('Listen…', 'busy');
-    await new Promise(r => setTimeout(r, 2200));
-    const samples = await record(4, note, { blind: true });
-    const track = midiTrack(samples, ctx.sampleRate, gate), score = matchScore(track, note);
-    if (!score) { status("I didn't get enough sound. Try again."); continue; }
-    draw(track.map(m => m === null ? null : m - 12 * score.octave), note);
-    await save(name, samples);
-    const off = score.median_cents_off, hit = Math.abs(off) <= level.cents, points = memoryPoints(score);
-    status(`${hit ? '✓ ' : ''}${Math.abs(off) <= 15 ? 'Right on it' : `${Math.abs(off)} cents ${way(off)}`}. +${points}`);
-    await choose('Next');
-    return { hit, cents_off: off, points };
+    const r = await recall(note, name);
+    if (r === null) return null;
+    if (!r.heard) { status("I couldn't hear enough of you. Try again."); await pause(1.5); continue; }
+    const points = memoryPoints({ median_cents_off: r.cents_off ?? 0 });
+    status(`${describeRecall(r)} +${points}`);
+    await pause(1.5);
+    return { hit: r.hit, cents_off: r.cents_off, points };
   }
 }
 async function lesson() {

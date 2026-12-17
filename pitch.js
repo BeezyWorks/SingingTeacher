@@ -107,11 +107,14 @@ const findNotes = home => [0, 2, -2, 4, -4, 5, -5, 7].map(d => Math.round(home) 
 const guidePoints = seconds => Math.round(Math.max(50, 100 - 5 * Math.max(0, seconds - 2)));
 const memoryPoints = score => Math.max(0, 100 - Math.abs(score.median_cents_off));
 // Notes to try cold: ones last missed, then ones never tried, within reach of the comfortable note.
-function coldNotes(history, home, max = 6) {
+function coldNotes(history, home, max = 6, range = null) {
   const h = Math.round(home), reach = [-8, -3, 8, 1, -6, 6, 3, -1].map(d => h + d);
   const missed = Object.keys(history).map(Number).filter(n => Math.abs(history[n]) > 35 && Math.abs(n - h) <= 11)
     .sort((a, b) => Math.abs(history[b]) - Math.abs(history[a]));
-  return [...missed, ...reach.filter(n => !(n in history))].slice(0, max);
+  // notes at the very edge of the voice are a stretch: they are always included, but last
+  const edge = n => range && (n < range.low + 3 || n > range.high - 3);
+  const fresh = reach.filter(n => !(n in history)).slice(0, Math.max(0, max - missed.length));
+  return [...missed.filter(n => !edge(n)), ...fresh, ...missed.filter(edge)];
 }
 // Holding one note while another sounds: time on your own note, and time pulled onto the other one.
 function holdScore(track, target, other, cents = 35) {

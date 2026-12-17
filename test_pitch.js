@@ -51,3 +51,8 @@ assert.strictEqual(holdScore(Array(100).fill(55), 55, 48).on_your_note, 100);
 assert.strictEqual(holdScore(Array(100).fill(60), 55, 48).on_the_other_note, 100);
 assert.strictEqual(holdScore(Array(100).fill(null), 55, 48), null);
 console.log('lesson 3 rules ok');
+
+const ordered = coldNotes({ 43: 209, 48: 188, 59: -555 }, 51, 6, { low: 41, high: 64.7 });
+assert.deepStrictEqual(ordered.slice(0, 2), [59, 48]);
+assert.strictEqual(ordered.at(-1), 43, 'a missed note at the edge of the voice goes last');
+console.log('edge ordering ok');

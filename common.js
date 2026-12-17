@@ -5,6 +5,15 @@ let lines = {}, ctx, stream, streamId, speaking, gate = 0.01;
 let band = 25; // half-height of the green target band, in cents
 
 // The one line that says what is happening: '', 'recording' or 'busy' (with seconds elapsed once it drags).
+// Stage cues and a level meter, so it is always clear what to do and whether the mic hears you.
+document.head.insertAdjacentHTML('beforeend', `<style>
+#status.listen{color:#2563eb}
+#status.go{color:#fff;background:#16a34a;display:inline-block;padding:2px 14px;border-radius:8px}
+#meter{height:8px;background:#8883;border-radius:4px;margin:6px 0}#meter i{display:block;height:100%;width:0;background:#16a34a;border-radius:4px}
+</style>`);
+$('c').insertAdjacentHTML('afterend', '<div id="meter"><i></i></div>');
+$('buttons').insertAdjacentHTML('beforebegin', '<div id="coach"></div>');
+const coachBox = (...lines) => { $('coach').replaceChildren(...lines.filter(Boolean).map(t => Object.assign(document.createElement('p'), { textContent: t }))); };
 let ticker;
 function status(text, mode = '') {
   clearInterval(ticker);
@@ -74,6 +83,7 @@ async function record(seconds, target, { onFrame, blind } = {}) {
   const early = new Promise(r => finish = r);
   node.onaudioprocess = e => {
     const d = e.inputBuffer.getChannelData(0).slice(); chunks.push(d);
+    $('meter').firstChild.style.width = Math.min(100, rmsOf(d) * 600) + '%';
     const f = yin(d, ctx.sampleRate, gate);
     let m = f ? toMidi(f) : null;
     if (m !== null && target !== undefined) m -= 12 * Math.round((m - target) / 12);
@@ -88,7 +98,7 @@ async function record(seconds, target, { onFrame, blind } = {}) {
   let timer;
   await Promise.race([choose("I'm done"), early,
     new Promise(r => timer = setTimeout(r, seconds * 1000))]);
-  clearTimeout(timer); node.disconnect(); src.disconnect(); $('buttons').replaceChildren(); status('Working it out…', 'busy');
+  clearTimeout(timer); $('meter').firstChild.style.width = '0'; node.disconnect(); src.disconnect(); $('buttons').replaceChildren(); status('Working it out…', 'busy');
   await new Promise(r => setTimeout(r, 50)); // let that paint before the analysis
   const samples = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
   let o = 0; for (const c of chunks) { samples.set(c, o); o += c.length; }
@@ -110,7 +120,7 @@ function tone(midi, seconds) {
   g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.18, t + 0.05);
   if (seconds) { g.gain.setValueAtTime(0.18, t + seconds - 0.2); g.gain.linearRampToValueAtTime(0, t + seconds); }
   g.connect(ctx.destination);
-  const oscillators = [[1, 1], [2, 0.3], [3, 0.15]].map(([n, level]) => {
+  const oscillators = (midi < 50 ? [[1, 1], [2, 0.5], [3, 0.3], [4, 0.2]] : [[1, 1], [2, 0.3], [3, 0.15]]).map(([n, level]) => {
     const o = ctx.createOscillator(), h = ctx.createGain();
     o.frequency.value = n * toHz(midi); h.gain.value = level; o.connect(h).connect(g); o.start(t);
     if (seconds) o.stop(t + seconds);

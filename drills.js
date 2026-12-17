@@ -36,7 +36,7 @@ async function checkHeadphones(note) {
   for (;;) {
     await choose('Check');
     profile.noise_rms = +rmsOf(await record(2, undefined, { blind: true })).toFixed(4);
-    gate = Math.min(0.02, Math.max(0.003, profile.noise_rms * 3));
+    gate = Math.min(0.006, Math.max(0.003, profile.noise_rms * 3));
     const stop = tone(note);
     const heard = midiTrack(await record(2.5, undefined, { blind: true }), ctx.sampleRate, gate);
     stop();
@@ -44,4 +44,54 @@ async function checkHeadphones(note) {
     status('The mic can hear the note, so scores would be wrong. Use headphones, or turn them down.');
     if (await choose('Check again', 'Carry on anyway') === 'Carry on anyway') return;
   }
+}
+
+const hint = off => off === null ? 'Sing…' : off < -level.cents ? '↑ Higher' : off > level.cents ? '↓ Lower' : 'Hold it';
+const pause = seconds => new Promise(r => setTimeout(r, seconds * 1000));
+// The note plays once, a pause so it is not just carrying on, then you sing it from memory.
+// Blind by default: your voice and the target only appear afterwards. With `line`, they are live as well.
+async function recall(note, name, { line = false } = {}) {
+  status(''); coachBox(); draw([], line ? note : undefined);
+  if (await choose('Start', 'Skip this note') !== 'Start') return null;
+  speaking?.stop(); tone(note, 1.8);
+  const listen = 1.8, go = listen + 3, track = holdTracker(level);
+  let elapsed = 0, landed = false;
+  const samples = await record(go + 5, note, { blind: !line, onFrame(m, seconds) {
+    elapsed += seconds;
+    if (elapsed < listen) return status('Listen…', 'listen');
+    if (elapsed < go) return status(`Hold it in your head… ${Math.ceil(go - elapsed)}`, 'listen');
+    const r = track(m === null ? null : centsFrom(m, note), seconds);
+    status(line ? `Sing now! ${hint(r.off)}` : 'Sing now!', 'go');
+    return line && (landed = r.landed);
+  } });
+  const sung = midiTrack(samples.subarray(Math.floor(go * ctx.sampleRate)), ctx.sampleRate, gate);
+  const score = matchScore(sung, note);
+  draw(sung.map(m => m === null || !score ? null : m - 12 * score.octave), note); // now you can see what you did
+  await save(name, samples);
+  const thirds = (score?.cents ?? []).filter(c => c !== null), n = Math.max(1, Math.floor(thirds.length / 3));
+  return { name, line, heard: !!score, hit: landed || !!score && Math.abs(score.median_cents_off) <= level.cents,
+    cents_off: score?.median_cents_off ?? null, octave: score?.octave ?? 0, wobble: score?.wobble_cents ?? null,
+    start_cents: thirds.length ? median(thirds.slice(0, n)) : null, end_cents: thirds.length ? median(thirds.slice(-n)) : null };
+}
+const describeRecall = r => !r.heard ? "I couldn't hear enough of you." :
+  r.hit ? `✓ Got it${Math.abs(r.cents_off) <= 15 ? ', right on' : ''}.` :
+  `${Math.abs(r.cents_off)} cents ${way(r.cents_off)}${r.octave ? `, an octave ${r.octave < 0 ? 'down' : 'up'}` : ''}.`;
+// An instant, plain reading of the take. The teacher's advice follows when it arrives.
+function quickRead(r) {
+  if (!r.heard) return "The green bar under the picture should jump when you sing. If it barely moves, sing a little louder or closer to the mic. If this note is too low, an octave up counts.";
+  const parts = [];
+  const slide = r.end_cents - r.start_cents;
+  if (Math.abs(slide) >= 30) parts.push(`You started ${Math.abs(r.start_cents)} cents ${way(r.start_cents)} and ended ${Math.abs(r.end_cents)} ${way(r.end_cents)}: you slid ${slide > 0 ? 'up' : 'down'}.`);
+  else parts.push(`You held steady, ${Math.abs(r.cents_off)} cents ${way(r.cents_off)}.`);
+  if (r.wobble > 25) parts.push('The pitch wavered quite a bit.');
+  return parts.join(' ');
+}
+// The teacher listens to the take and says what to change. Text first, then the voice.
+async function askCoach(note, r, attempts) {
+  coachBox(quickRead(r), 'Your teacher is listening…');
+  try {
+    const { text } = await post('/coach', { name: r.name, note: noteName(note), attempts, result: { ...r, name: undefined } });
+    coachBox(quickRead(r), text);
+    post('/voice', { text }).then(v => play(v.audio)).catch(() => {});
+  } catch { coachBox(quickRead(r)); }
 }
