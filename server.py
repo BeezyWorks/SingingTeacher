@@ -11,6 +11,8 @@ MODELS = ["openai/gpt-6.3-astra", "google/gemini-4-neon", "google/gemini-3.8-fla
 HTML = "text/html; charset=utf-8"
 FILES = {"/": ("index.html", HTML), "/index.html": ("index.html", HTML), "/test.html": ("test.html", HTML),
          "/lesson1.html": ("lesson1.html", HTML), "/lesson2.html": ("lesson2.html", HTML),
+         "/lesson3.html": ("lesson3.html", HTML), "/drills.js": ("drills.js", "text/javascript"),
+         "/hold.js": ("hold.js", "text/javascript"),
          "/pitch.js": ("pitch.js", "text/javascript"), "/common.js": ("common.js", "text/javascript"),
          "/lesson.js": ("lesson.js", "text/javascript"), "/find.js": ("find.js", "text/javascript"),
          "/lesson.json": ("lesson.json", "application/json")}
@@ -106,7 +108,22 @@ def progress():
         if note:
             state["comfortable_note"] = note
             break
+    state["notes"] = note_history()
     return state
+
+def note_history():
+    """The latest result in cents for each note, as MIDI numbers, across all lessons."""
+    names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    latest = {}
+    for p in sorted((ROOT / "results").glob("lesson-*/profile.json")):
+        profile = json.loads(p.read_text())
+        results = [(m["note"], m["median_cents_off"]) for m in profile.get("matches", [])]
+        for n in profile.get("notes", []) + profile.get("cold", []):
+            if n.get("memory"):
+                results.append((n["note"], n["memory"]["cents_off"]))
+        for name, cents in results:
+            latest[12 * (int(name[-1]) + 1) + names.index(name[:-1])] = cents
+    return latest
 
 NOTES_RULE = (" Note names carry octave numbers (C4 is middle C): quote a note exactly as written or not at all."
               " The app itself plays every note, so never suggest a piano, tuner or other app.")
@@ -125,6 +142,14 @@ def teacher(folder, profile):
                   "cents_off is negative when flat. Scores were measured by software; you have not heard the audio. In under "
                   "70 words of plain spoken English, no lists or markdown: one real strength, then one thing to work on next."
                   + NOTES_RULE + "\n" + json.dumps({"level": profile.get("level"), "notes": profile.get("notes")}))
+    if profile.get("lesson") == 3:
+        prompt = ("You are a warm, direct singing teacher. The student is a beginner who wants to harmonize in synagogue. "
+                  "'cold' are single notes recalled from memory (memory is the first try, retry is after practice). "
+                  "'harmony' is holding a fifth or third above a sounding note, first with their own note also playing, "
+                  "then without it; figures are percentages of time. cents are negative when flat. Software measured all "
+                  "of it; you have not heard the audio. In under 80 words of plain spoken English, no lists or markdown: "
+                  "one real strength, then one thing to work on next." + NOTES_RULE + "\n"
+                  + json.dumps({"cold": profile.get("cold"), "harmony": profile.get("harmony")}))
     text, usage = chat(TEACHER, prompt)
     (folder / "teacher.json").write_text(json.dumps({"text": text, "usage": usage}, indent=1))
     reply = {"text": text}
@@ -187,7 +212,9 @@ class Handler(BaseHTTPRequestHandler):
     def advance(self, body):
         state = progress()
         state.pop("comfortable_note", None)
-        state["level"] = int(body["level"])
+        state.pop("notes", None)
+        if "level" in body:
+            state["level"] = int(body["level"])
         state["history"].append({**body["entry"], "date": time.strftime("%Y-%m-%d %H:%M")})
         (ROOT / "results").mkdir(exist_ok=True)
         (ROOT / "results" / "progress.json").write_text(json.dumps(state, indent=1))

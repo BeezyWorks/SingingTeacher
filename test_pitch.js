@@ -42,3 +42,12 @@ assert.strictEqual(guidePoints(1), 100); assert.strictEqual(guidePoints(30), 50)
 assert.strictEqual(memoryPoints({ median_cents_off: -30 }), 70);
 assert.strictEqual(memoryPoints({ median_cents_off: 200 }), 0);
 console.log('lesson 2 rules ok');
+
+const { coldNotes, holdScore } = require('./pitch.js');
+assert.deepStrictEqual(coldNotes({ 43: 209, 48: 188, 59: -555, 51: -4 }, 51).slice(0, 3), [59, 43, 48]);
+assert(!coldNotes({ 51: -4 }, 51).includes(51), 'a note already got is not retried');
+assert.strictEqual(coldNotes({}, 51).length, 6);
+assert.strictEqual(holdScore(Array(100).fill(55), 55, 48).on_your_note, 100);
+assert.strictEqual(holdScore(Array(100).fill(60), 55, 48).on_the_other_note, 100);
+assert.strictEqual(holdScore(Array(100).fill(null), 55, 48), null);
+console.log('lesson 3 rules ok');

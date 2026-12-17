@@ -106,4 +106,18 @@ function holdTracker({ cents, hold }) {
 const findNotes = home => [0, 2, -2, 4, -4, 5, -5, 7].map(d => Math.round(home) + d);
 const guidePoints = seconds => Math.round(Math.max(50, 100 - 5 * Math.max(0, seconds - 2)));
 const memoryPoints = score => Math.max(0, 100 - Math.abs(score.median_cents_off));
-if (typeof module !== 'undefined') module.exports = { yin, measure, midiTrack, extent, matchScore, practiceNotes, noteName, toMidi, toHz, median, rmsOf, LEVELS, centsFrom, holdTracker, findNotes, guidePoints, memoryPoints };
+// Notes to try cold: ones last missed, then ones never tried, within reach of the comfortable note.
+function coldNotes(history, home, max = 6) {
+  const h = Math.round(home), reach = [-8, -3, 8, 1, -6, 6, 3, -1].map(d => h + d);
+  const missed = Object.keys(history).map(Number).filter(n => Math.abs(history[n]) > 35 && Math.abs(n - h) <= 11)
+    .sort((a, b) => Math.abs(history[b]) - Math.abs(history[a]));
+  return [...missed, ...reach.filter(n => !(n in history))].slice(0, max);
+}
+// Holding one note while another sounds: time on your own note, and time pulled onto the other one.
+function holdScore(track, target, other, cents = 35) {
+  const v = track.filter(m => m !== null).slice(FPS / 2); // the first half second is finding it
+  if (v.length < FPS) return null;
+  const share = note => Math.round(100 * v.filter(m => Math.abs(centsFrom(m, note)) <= cents).length / v.length);
+  return { on_your_note: share(target), on_the_other_note: share(other), median_cents_off: median(v.map(m => centsFrom(m, target))) };
+}
+if (typeof module !== 'undefined') module.exports = { yin, measure, midiTrack, extent, matchScore, practiceNotes, noteName, toMidi, toHz, median, rmsOf, LEVELS, centsFrom, holdTracker, findNotes, guidePoints, memoryPoints, coldNotes, holdScore };

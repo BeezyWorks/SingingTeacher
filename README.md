@@ -9,6 +9,8 @@ Pitch is measured by code in the browser; models are there to teach, not to be t
   runs eight pitch-matching notes, and tests blind whether audio models can tell an ordinary, breathy and tight voice apart.
 - **Lesson 2** (`/lesson2.html`): find the note. Sing with a guide tone until you land on it, then from memory,
   with points, a streak and three levels of strictness.
+- **Lesson 3** (`/lesson3.html`): hold your own. Notes you have missed are tried cold and practised, then you sing
+  a fifth or a third above a note that keeps sounding.
 - **Hearing test** (`/test.html`): how well models judge one sung note, with and without the measured pitch.
 
 ## Run it
