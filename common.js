@@ -63,6 +63,53 @@ let listener, tap = null, lastHeard = 0;
 document.head.insertAdjacentHTML('beforeend', '<style>#ambient{height:1.6em;color:#8889;font-variant-numeric:tabular-nums}#notice{color:#b45309;font-size:15px}</style>');
 $('big').insertAdjacentHTML('afterend', '<div id="ambient"></div>');
 $('say').insertAdjacentHTML('afterend', '<p id="notice"></p>');
+// A scrolling picture of your voice between takes, centred on wherever you are singing.
+let ambientTarget = null, traceHistory = [], traceCentre = null;
+$('c').insertAdjacentHTML('afterend', '<canvas id="trace" width="640" height="110" style="height:110px;margin-top:6px"></canvas>');
+function drawTrace() {
+  const g = $('trace').getContext('2d'), per = 110 / 12;
+  const voiced = traceHistory.filter(m => m !== null);
+  const aim = voiced.length ? median(voiced.slice(-60)) : (ambientTarget ?? traceCentre ?? 52);
+  traceCentre = traceCentre === null ? aim : traceCentre + (aim - traceCentre) * 0.08;
+  const y = m => 55 - (m - traceCentre) * per;
+  g.clearRect(0, 0, 640, 110);
+  if (ambientTarget !== null) { g.fillStyle = '#2a23'; g.fillRect(0, y(ambientTarget) - band / 100 * per, 640, 2 * band / 100 * per); }
+  g.font = '11px system-ui'; g.fillStyle = '#8889'; g.strokeStyle = '#8882';
+  for (let k = Math.floor(traceCentre - 6); k <= Math.ceil(traceCentre + 6); k++) {
+    if ([1, 3, 6, 8, 10].includes(((k % 12) + 12) % 12)) continue; // naturals only, to keep it quiet
+    g.beginPath(); g.moveTo(34, y(k)); g.lineTo(640, y(k)); g.stroke(); g.fillText(noteName(k), 2, y(k) + 4);
+  }
+  g.strokeStyle = '#e8720c'; g.lineWidth = 2.5; g.beginPath();
+  let pen = false;
+  traceHistory.forEach((m, i) => {
+    if (m === null) { pen = false; return; }
+    const x = 640 - (traceHistory.length - i) * 3;
+    if (pen) g.lineTo(x, y(m)); else g.moveTo(x, y(m));
+    pen = true;
+  });
+  g.stroke(); g.lineWidth = 1;
+}
+// Buttons that play a note for as long as they are held (or a key is held).
+document.head.insertAdjacentHTML('beforeend', '<style>#holdbar button{touch-action:none;user-select:none}#holdbar button.held{background:#16a34a;color:#fff}</style>');
+$('buttons').insertAdjacentHTML('afterend', '<div id="holdbar"></div>');
+let holdKeys = {};
+window.addEventListener('keydown', e => { if (!e.repeat && holdKeys[e.key]) { e.preventDefault(); holdKeys[e.key].down(); } });
+window.addEventListener('keyup', e => holdKeys[e.key]?.up());
+function setHoldNotes(items) {
+  Object.values(holdKeys).forEach(k => k.up());
+  holdKeys = {};
+  $('holdbar').replaceChildren(...items.map(({ label, midi, key }) => {
+    const b = document.createElement('button');
+    b.textContent = `${label}${key ? ` (${key === ' ' ? 'space' : key})` : ''}`;
+    let stop = null;
+    const down = () => { if (ctx && !stop) { stop = tone(midi); b.classList.add('held'); } };
+    const up = () => { stop?.(); stop = null; b.classList.remove('held'); };
+    b.onpointerdown = e => { e.preventDefault(); down(); };
+    b.onpointerup = b.onpointerleave = b.onpointercancel = up;
+    if (key) holdKeys[key] = { down, up };
+    return b;
+  }));
+}
 function listen() {
   listener?.node.disconnect(); listener?.src.disconnect();
   const src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(2048, 1, 1);
@@ -71,6 +118,8 @@ function listen() {
     $('meter').firstChild.style.width = Math.min(100, rmsOf(d) * 600) + '%';
     if (tap) return tap(d.slice());
     const f = yin(d, ctx.sampleRate, gate);
+    traceHistory.push(f ? toMidi(f) : null); if (traceHistory.length > 210) traceHistory.shift();
+    drawTrace();
     if (f) { lastHeard = Date.now(); const m = toMidi(f), cents = Math.round((m - Math.round(m)) * 100);
       $('ambient').textContent = `♪ ${noteName(m)} ${cents >= 0 ? '+' : ''}${cents}¢`; }
     else if (Date.now() - lastHeard > 500) $('ambient').textContent = '';
@@ -110,6 +159,8 @@ async function record(seconds, target, { onFrame, blind } = {}) {
   const chunks = [], live = [], began = Date.now();
   let finish;
   const early = new Promise(r => finish = r);
+  traceHistory = [];
+  $('trace').getContext('2d').clearRect(0, 0, 640, 110);
   tap = d => {
     chunks.push(d);
     const f = yin(d, ctx.sampleRate, gate);

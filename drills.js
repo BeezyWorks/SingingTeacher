@@ -64,8 +64,12 @@ const pause = seconds => new Promise(r => setTimeout(r, seconds * 1000));
 // The note plays once, a pause so it is not just carrying on, then you sing it from memory.
 // Blind by default: your voice and the target only appear afterwards. With `line`, they are live as well.
 async function recall(note, name, { line = false } = {}) {
-  status(''); coachBox(); draw([], line ? note : undefined);
-  if (await choose('Start', 'Skip this note') !== 'Start') return null;
+  status(''); coachBox(); draw([], line ? note : undefined); ambientTarget = note;
+  const hearIt = [{ label: 'Hold to hear it', midi: note, key: ' ' }];
+  setHoldNotes(hearIt);
+  const pick = await choose('Start', 'Skip this note');
+  setHoldNotes([]);
+  if (pick !== 'Start') return null;
   speaking?.stop(); tone(note, 1.8);
   const listen = 1.8, go = listen + 3, sing = 5, track = holdTracker(level);
   let landed = false;
@@ -83,6 +87,7 @@ async function recall(note, name, { line = false } = {}) {
   const score = matchScore(sung, note);
   draw(sung.map(m => m === null || !score ? null : m - 12 * score.octave), note); // now you can see what you did
   await save(name, samples);
+  setHoldNotes(hearIt); // so you can still hear it while deciding what to do next
   const thirds = (score?.cents ?? []).filter(c => c !== null), n = Math.max(1, Math.floor(thirds.length / 3));
   return { name, line, heard: !!score, hit: landed || !!score && Math.abs(score.median_cents_off) <= level.cents,
     cents_off: score?.median_cents_off ?? null, octave: score?.octave ?? 0, wobble: score?.wobble_cents ?? null,

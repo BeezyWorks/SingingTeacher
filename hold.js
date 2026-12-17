@@ -39,16 +39,19 @@ async function preview(root, mine) {
 }
 // The ladder, easiest first. Each rung takes away a little help.
 const STAGES = {
-  both:  { title: 'With the low note', sing: 8, line: true,
-           say: 'Both notes sound. Press Start, then sing the higher one and hold it. The clock starts when you do.' },
-  entry: { title: 'Sing into it', sing: 14, line: true,
-           say: 'Your note starts on its own. Join it. A few seconds later the low note comes in, then your note fades and you carry on by yourself.' },
-  low:   { title: 'On your own', sing: 8, line: false,
-           say: 'Only the low note sounds. Hold your own note above it. No line until you finish.' },
+  both:  { title: 'With the low note', sing: 6, line: true,
+           say: 'Both notes sound. Press Start, then sing the higher one. The clock starts when you do. A breath is fine.' },
+  entry: { title: 'Sing into it', sing: 9, line: true, lowIn: 2, fade: 5,
+           say: 'Your note starts on its own. Join it. Two seconds in, the low note arrives. Three seconds later your note fades and you carry on.' },
+  low:   { title: 'On your own', sing: 6, line: false,
+           say: 'Only the low note sounds. Sing your own note above it. No line until you finish. A breath is fine.' },
 };
 async function hold(root, mine, stage, name) {
-  const { sing, line, say } = STAGES[stage];
-  for (;;) {
+  const { sing, line, say, lowIn: lowAt, fade } = STAGES[stage];
+  ambientTarget = mine;
+  setHoldNotes([{ label: 'Hold to hear my note', midi: mine, key: ' ' }, { label: 'Hold to hear the low note', midi: root, key: 'l' }]);
+  try { return await attempt(); } finally { setHoldNotes([]); }
+  async function attempt() { for (;;) {
     $('say').textContent = say; status(''); coachBox(); draw([], line ? mine : undefined);
     const pick = await choose('Start', 'Hear them', 'Skip');
     if (pick === 'Skip') return null;
@@ -62,8 +65,8 @@ async function hold(root, mine, stage, name) {
     const clock = onsetClock(sing, (m, dt, sung) => {
       if (sung === null) return status(stage === 'entry' ? 'Your note is sounding. Join in…' : 'Sing your note…', 'go');
       if (stage === 'entry') {
-        if (sung >= 3 && !lowIn) { lowIn = true; stops.push(tone(root)); }
-        if (sung >= 8 && !mineOut) { mineOut = true; stops[0](); }
+        if (sung >= lowAt && !lowIn) { lowIn = true; stops.push(tone(root)); }
+        if (sung >= fade && !mineOut) { mineOut = true; stops[0](); }
       }
       const left = Math.max(0, Math.ceil(sing - sung));
       status(line ? `${hint(m === null ? null : centsFrom(m, mine))} (${left} s)` : `Keep going… ${left}`, 'go');
@@ -72,10 +75,10 @@ async function hold(root, mine, stage, name) {
     try { samples = await record(sing + 45, mine, { blind: !line, onFrame: clock }); }
     finally { stops.forEach(stop => stop()); }
     // for the ladder rung where your note fades, only the part after the fade counts
-    const from = Math.max(0, (clock.onset() ?? 0) - 0.15 + (stage === 'entry' ? 8.7 : 0));
+    const from = Math.max(0, (clock.onset() ?? 0) - 0.15 + (stage === 'entry' ? fade + 0.7 : 0));
     const track = midiTrack(samples.subarray(Math.floor(from * ctx.sampleRate)), ctx.sampleRate, gate);
     const score = holdScore(track, mine, root, level.cents);
-    if (!score) { status("I didn't get enough sound. Try again."); await pause(1.5); continue; }
+    if (!score) { status(stage === 'entry' ? 'I need a second or so of you after your note fades. Try again, and keep going past it.' : "I didn't get enough sound. Try again."); await pause(2.5); continue; }
     draw(track.map(m => m === null ? null : m - 12 * Math.round((m - mine) / 12)), mine);
     await save(name, samples);
     const held = score.on_your_note >= 60;
@@ -83,7 +86,7 @@ async function hold(root, mine, stage, name) {
       (score.on_the_other_note >= 20 ? `, pulled onto the low note ${score.on_the_other_note}%.` : '.'));
     if (await choose(...(held ? ['Next', 'Again'] : ['Try again', 'Move on'])) === (held ? 'Next' : 'Move on'))
       return { held, ...score };
-  }
+  } }
 }
 async function lesson() {
   lines = await (await fetch('lesson.json')).json();
@@ -124,6 +127,7 @@ async function lesson() {
 
   const held = profile.harmony.filter(x => x.alone?.held).length;
   const got = profile.cold.filter(c => c.hit).length;
+  setHoldNotes([]); ambientTarget = null;
   $('title').textContent = 'Lesson over'; $('step').textContent = ''; $('big').textContent = ''; draw([]); coachBox();
   $('say').textContent = `You ended with ${got} of ${profile.cold.length} cold notes, and held your own in ${held} of ${rounds.length} harmonies.`;
   status('Your teacher is thinking…', 'busy');
