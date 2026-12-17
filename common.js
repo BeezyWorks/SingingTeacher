@@ -136,11 +136,9 @@ async function microphone() {
   if ($('mic').options.length === 1)
     for (const d of await navigator.mediaDevices.enumerateDevices())
       if (d.kind === 'audioinput' && d.label) $('mic').add(new Option(d.label, d.deviceId));
-  const builtIn = !id && [...$('mic').options].find(o => /MacBook.*Microphone/i.test(o.text) && !/default/i.test(o.text));
-  if (builtIn) { $('mic').value = builtIn.value; return microphone(); }
   listen();
-  $('notice').textContent = /pods|bluetooth|beats/i.test(stream.getAudioTracks()[0].label)
-    ? 'Your microphone is your earbuds. Using them as the mic makes the sound thinner, so notes may play and record worse. The built-in mic works better.' : '';
+  // Earbuds are used as chosen. Their recordings measured the same as the built-in mic's, so no warning.
+  $('notice').textContent = '';
 }
 function draw(midis, target) {
   const g = $('c').getContext('2d'), v = midis.filter(m => m !== null);
