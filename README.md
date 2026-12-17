@@ -37,3 +37,12 @@ and open `https://<that name>:8765`.
 XP, streak and spend. Every note has labelled "Your note / Low note / Both" hear buttons (hold to keep sounding; keys 1-3).
 Code measures pitch; clean hits get a short remark from the cheap model, misses are sent with the recording to Astra,
 which names one physical cue. The older lessons live at `/lessons.html`. Add `?fast` to the URL to shorten every wait (for tests).
+
+## Tunes
+
+`tunes/` (git-ignored, private) holds MIDI files; `tunes.py` turns one into a note list (`python3 tunes.py`), fits it to the
+learner's range (put the hard note on an easy pitch), and `studio.py` offers it to the coach as exercises: the hard note
+alone, the step into it, holding it, then each line. Lines are scored note by note whatever tempo is sung
+(`studio/exercises.js` `alignNotes`, tested by `node test_align.js`); tempo starts slow and rises on hits, and after three
+clean takes of the hard line the whole tune moves up a semitone. Add a tune by dropping a MIDI in `tunes/` and a `CATALOG`
+entry in `tunes.py`.

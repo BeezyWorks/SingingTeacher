@@ -43,6 +43,14 @@ const ui = (() => {
     hearables(list) {
       Object.values(hearKeys).forEach(k => k.up()); hearKeys = {};
       $('hear').replaceChildren(...(list || []).map((it, i) => {
+        if (it.play) {                    // a phrase: plays through once per press
+          const b = h('button', { class: it.kind || 'mine', 'aria-label': `Hear ${it.label}` }, '▶ ', it.label, h('kbd', { text: String(i + 1) }));
+          let cancel = null;
+          const go = () => { cancel?.(); cancel = it.play(); b.classList.add('on'); setTimeout(() => b.classList.remove('on'), it.ms || 1000); };
+          b.onpointerdown = e => { e.preventDefault(); go(); };
+          hearKeys[String(i + 1)] = { down: go, up() {} };
+          return b;
+        }
         const b = h('button', { class: it.kind || 'mine', 'aria-label': `Hear ${it.label}` }, '▶ ', it.label, h('kbd', { text: String(i + 1) }));
         let stop = null, since = 0;
         const down = () => { if (stop) return; since = performance.now(); stop = V.chord(it.midis); b.classList.add('on'); };

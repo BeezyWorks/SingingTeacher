@@ -2,6 +2,7 @@
 """Local server for the hearing test. Keeps the API key out of the browser."""
 import learner
 import studio
+import tunes
 import base64, json, random, re, shutil, subprocess, threading, urllib.request, urllib.error
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -160,6 +161,17 @@ def studio_state():
 NOTES_RULE = (" Note names carry octave numbers (C4 is middle C): quote a note exactly as written or not at all."
               " The app itself plays every note, so never suggest a piano, tuner or other app.")
 
+def goal_text(state):
+    prog = studio.item_progress(ROOT)
+    if not prog:
+        song = "\nThe student's song goal: sing 'thyme' (the held last note of the second line) in Scarborough Fair reliably. They have not tried the song exercises yet."
+    else:
+        song = "\nThe student's song goal: sing 'thyme' (the held last note of the second line) in Scarborough Fair reliably. Progress per exercise: " + json.dumps(prog)
+    return (song + " Build toward it as a progression across lessons: the note alone, then the step into it, then holding it, then the line in context, "
+            "then the whole tune. Put the song exercises after a warm-up, include at most 2 or 3 of them today, and move on to the next stage only "
+            "when the progress shows the earlier one is solid; if a stage keeps failing, go back a stage and say why.")
+
+
 def teacher(folder, profile):
     summary = {"range": [profile.get("range", {}).get("low_name"), profile.get("range", {}).get("high_name")],
                "matches": profile.get("matches")}
@@ -309,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_plan(self, body):
         state, lp, home, rng = studio_state()
-        items = studio.menu(lp, home, rng, state)
+        items = studio.menu(lp, home, rng, state, tunes.load_all(ROOT))
         asked = {"items": [{k: i[k] for k in ("id", "title", "minutes", "reason")} for i in items]}
         prompt = ("You are a warm, expert voice coach planning today's practice for an adult beginner whose goal is to harmonize "
                   "in synagogue as a good amateur. Choose 5 or 6 exercises from the menu, 20 to 25 minutes in all, in a good order: "
@@ -320,6 +332,7 @@ class Handler(BaseHTTPRequestHandler):
                   "\nWhat you know about them: " + learner.for_coach(lp)
                   + "\nTheir levels: " + json.dumps({k: v["level"] for k, v in studio.view(state)["skills"].items()})
                   + ("\nLast time you said to focus on: " + state["next_focus"] if state.get("next_focus") else "")
+                  + goal_text(state)
                   + "\nMenu: " + json.dumps(asked))
         session = body.get("session", "")
         raw, intro = None, "Here's a steady session built around what has been easy for you."
@@ -351,7 +364,13 @@ class Handler(BaseHTTPRequestHandler):
         state = studio.load(ROOT)
         skill, xp = studio.apply_attempt(state, {**a, "type": item["type"]})
         studio.save(ROOT, state)
-        studio.log_attempt(ROOT, {**a, "session": session, "ts": int(time.time()), "type": item["type"]})
+        studio.log_attempt(ROOT, {**a, "session": session, "ts": int(time.time()), "type": item["type"], "item": item["id"]})
+        raised = None
+        if item["type"] == "tune" and item["id"].endswith("-p2"):
+            t = next((x for x in tunes.load_all(ROOT) if x["id"] == item.get("tune")), None)
+            if t:
+                raised = studio.maybe_raise_key(state, ROOT, t, studio_state()[3], item["id"], item.get("shift", 0))
+                studio.save(ROOT, state)
         clean = a.get("hit") and a.get("heard", True) and not a.get("needs_ears")
         said = [c for c in body.get("said", [])][-4:]
         facts = json.dumps({"exercise": item["title"], "result": a, "attempt_number": body.get("n", 1)})
@@ -360,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
                       "specific and encouraging about it and what to keep doing. Plain words, no lists." + NOTES_RULE + "\n" + facts)
             text, usage = chat(studio.QUICK_MODEL, prompt)
             spend(session, usage)
-            return {"xp": xp, "skill": skill, "model": "quick", "say": text.strip(), "cue": "", "diagnosis": ""}
+            return {"xp": xp, "skill": skill, "model": "quick", "say": text.strip(), "cue": "", "diagnosis": "", "key_up": raised}
         name = str(body.get("clip", ""))
         clip = folder / f"{name}.wav"
         clips = [("", base64.b64encode(clip.read_bytes()).decode())] if re.fullmatch(r"[a-z0-9-]+", name) and clip.exists() else []
@@ -383,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
         spend(session, usage)
         out = studio.parse_json(text) or {"say": text.strip(), "cue": "", "diagnosis": ""}
         return {"xp": xp, "skill": skill, "model": "astra", "say": str(out.get("say", ""))[:400],
-                "cue": str(out.get("cue", ""))[:160], "diagnosis": str(out.get("diagnosis", ""))[:300]}
+                "cue": str(out.get("cue", ""))[:160], "diagnosis": str(out.get("diagnosis", ""))[:300], "key_up": raised}
 
     def api_finish(self, body):
         session = body["session"]

@@ -7,9 +7,10 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import learner
+import tunes as tunelib
 
 SKILLS = {"pitch": "Finding notes", "steady": "Holding steady", "onset": "Starting clean",
-          "harmony": "Harmony", "range": "Range"}
+          "harmony": "Harmony", "range": "Range", "song": "Singing songs"}
 LEVEL_XP = [0, 60, 150, 280, 450, 680, 960, 1300, 1700, 2200]
 QUICK_MODEL = "google/gemini-3.8-flash"   # simple remarks, text only
 ASTRA = "openai/gpt-6.3-astra"            # listens to audio, plans lessons, reviews
@@ -28,7 +29,7 @@ def level_bounds(xp):
 
 def empty_state():
     return {"xp": 0, "skills": {k: {"xp": 0} for k in SKILLS}, "streak": {"days": 0, "last": None},
-            "sessions": [], "today": None, "spend": 0.0, "range_seen": None}
+            "sessions": [], "today": None, "spend": 0.0, "range_seen": None, "tune_shift": {}}
 
 
 def load(root):
@@ -59,7 +60,7 @@ def view(state):
 
 # ---------- what the plan can contain
 
-def menu(lp, home, rng, state):
+def menu(lp, home, rng, state, tunes=None):
     """Every exercise that makes sense today, each with the reason it is on the list."""
     notes = lp.get("notes", {})
     sw = lp.get("start_with", {})
@@ -104,7 +105,46 @@ def menu(lp, home, rng, state):
         out.append({"id": f"harmony-{iv}", "type": "harmony", "skill": "harmony", "minutes": 5,
                     "params": {"interval": iv, "root": int(home) - 4}, "title": f"Hold a {iv} above a low note",
                     "reason": "your easier interval" if iv == interval else "the harder interval, after the easy one"})
+
+    for t in tunes or []:
+        out += song_items(t, lp, home, rng, state)
     return out
+
+
+def tune_shift(t, state, rng, easy, home):
+    """Where this tune sits for this voice: the stored key if the coach has moved it, else the best fit."""
+    saved = (state.get("tune_shift") or {}).get(t["id"])
+    if saved is not None:
+        return saved
+    low, high = (rng["low"], rng["high"]) if rng else (home - 8, home + 12)
+    return tunelib.fit(t, low, high, {learner.midi(n) for n in easy if isinstance(n, str)}, home)
+
+
+def song_items(t, lp, home, rng, state):
+    easy = (lp.get("start_with") or {}).get("easiest_notes") or []
+    shift = tune_shift(t, state, rng, easy, home)
+    notes = tunelib.shifted(t, shift)
+    f = t["focus"]; fi = f["index"]; fnote = notes[fi]["midi"]; word = f["word"]
+    ph = t["phrases"][f["phrase"]]
+    rel = lambda a, b: [{**n, "start": round(n["start"] - notes[a]["start"], 3)} for n in notes[a:b]]
+    common = {"tune": t["id"], "bpm": t["bpm"], "shift": shift}
+    key = f"the tune is in a key that puts '{word}' on {learner.name(fnote)}"
+    items = [
+        {"id": f"song-{t['id']}-note", "type": "match", "skill": "pitch", "minutes": 3, "params": {"note": fnote},
+         "title": f"Find the '{word}' note, {learner.name(fnote)}", "reason": f"step one toward '{word}': just the note. {key}"},
+        {"id": f"song-{t['id']}-step", "type": "tune", "skill": "song", "minutes": 3,
+         "params": {**common, "notes": rel(max(ph['from'], fi - 2), fi + 1), "focus": min(2, fi - ph['from']), "word": word, "label": f"the step into '{word}'"},
+         "title": f"The step into '{word}'", "reason": f"the two notes before '{word}', then '{word}' itself"},
+        {"id": f"song-{t['id']}-hold", "type": "steady", "skill": "steady", "minutes": 2, "params": {"note": fnote},
+         "title": f"Hold {learner.name(fnote)} steady", "reason": f"'{word}' is held for a couple of beats, so practise holding it"},
+    ]
+    for k, p in enumerate(t["phrases"]):
+        has = k == f["phrase"]
+        items.append({"id": f"song-{t['id']}-p{k + 1}", "type": "tune", "skill": "song", "minutes": 4,
+                      "params": {**common, "notes": rel(p["from"], p["to"]), "focus": fi - p["from"] if has else None, "word": word, "label": p["label"]},
+                      "title": f"Sing: \u201c{p['label']}\u201d" + (f" (with '{word}')" if has else ""),
+                      "reason": f"the line with '{word}' in context" if has else f"line {k + 1} of {t['title']}"})
+    return items
 
 
 def validate_plan(raw, items):
@@ -120,7 +160,7 @@ def validate_plan(raw, items):
 
 
 def fallback_plan(items, minutes=25):
-    order = ["match-easy", "match-", "stretch", "steady", "onset", "scale", "harmony"]
+    order = ["match-easy", "match-", "song-", "stretch", "steady", "onset", "scale", "harmony"]
     ranked = sorted(items, key=lambda i: next((n for n, p in enumerate(order) if i["id"].startswith(p)), 99))
     plan, used = [], 0
     for i in ranked:
@@ -164,6 +204,8 @@ def xp_for(a):
         return "pitch", int(8 * (a.get("share") or 0)) + 2
     if t == "harmony":
         return "harmony", ({"part": 3, "both": 5, "entry": 8, "low": 12}.get(a.get("stage"), 3) if a.get("hit") else 1)
+    if t == "tune":
+        return "song", (12 if a.get("hit") else 2 + int(6 * (a.get("share") or 0)))
     if t == "siren":
         return "range", 6
     return "pitch", 0
@@ -200,3 +242,40 @@ def cost_of(usage):
 def month_spend(state, today=None):
     month = (today or date.today()).isoformat()[:7]
     return round(sum(s.get("cost", 0) for s in state["sessions"] if s["date"][:7] == month), 3)
+
+
+def item_progress(root, prefix="song-"):
+    """How each song exercise has gone, from the attempt log: tries, hits, the last few results."""
+    path = Path(root) / "results" / "studio-attempts.jsonl"
+    out = {}
+    if not path.exists():
+        return out
+    for line in path.read_text().splitlines():
+        try:
+            a = json.loads(line)
+        except ValueError:
+            continue
+        i = str(a.get("item", ""))
+        if not i.startswith(prefix):
+            continue
+        e = out.setdefault(i, {"tries": 0, "hits": 0, "recent": []})
+        e["tries"] += 1; e["hits"] += bool(a.get("hit"))
+        e["recent"] = (e["recent"] + [{"hit": bool(a.get("hit")), "cents": (a.get("focus") or {}).get("cents", a.get("cents"))}])[-4:]
+    return out
+
+
+def maybe_raise_key(state, root, t, rng, item_id, shift):
+    """When the line with the hard note has gone well three times running, move the whole tune up a semitone (never
+    past the top of the voice). Returns the new shift or None."""
+    rec = item_progress(root).get(item_id, {}).get("recent", [])
+    if len(rec) < 3 or not all(r["hit"] for r in rec[-3:]):
+        return None
+    high = rng["high"] if rng else 65
+    if max(n["midi"] for n in t["notes"]) + shift + 1 > high:
+        return None
+    state.setdefault("tune_shift", {})[t["id"]] = shift + 1
+    # clear the streak so the next key has to earn it
+    path = Path(root) / "results" / "studio-attempts.jsonl"
+    with open(path, "a") as fh:
+        fh.write(json.dumps({"item": item_id, "type": "key-change", "hit": False, "ts": int(time.time())}) + "\n")
+    return shift + 1

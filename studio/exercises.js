@@ -31,9 +31,10 @@ function sungClock(seconds, inner, { startAfter = 0, maxWait = 20 } = {}) {
 function coachOn(item, attempt, rec, tag, n) {
   ui.coach({ loading: true });
   const name = `${idName(item.id)}-${tag}`;
-  return saveClip(name, rec).then(() => api('/api/attempt', { item: { id: item.id, type: item.type, title: item.title }, attempt, clip: name, n, said: app.said[item.id] || [] }))
+  return saveClip(name, rec).then(() => api('/api/attempt', { item: { id: item.id, type: item.type, title: item.title, tune: item.params?.tune, shift: item.params?.shift }, attempt, clip: name, n, said: app.said[item.id] || [] }))
     .then(r => {
       app.addXp(r.xp, r.skill);
+      if (r.key_up != null) ui.status(`Key up a semitone: the whole tune moves higher next time.`, 'good');
       app.said[item.id] = [...(app.said[item.id] || []), r.cue || r.say].slice(-4);
       ui.coach({ say: r.say, cue: r.cue, model: r.model });
       if (!V.muted && r.say) { const screen = V.S.screen; api('/voice', { text: [r.say].join(' ') }).then(v => V.say(v.audio, screen)).catch(() => {}); }
@@ -286,4 +287,108 @@ async function exHarmony(item) {
   return { ...outcome(item, held ? 'hit' : results.some(r => r.hit) ? 'partial' : 'missed', results), rungs: results.filter(r => r.hit).map(r => r.stage) };
 }
 
-const EXERCISES = { siren: exSiren, match: exMatch, steady: exSteady, onset: exOnset, scale: exScale, harmony: exHarmony };
+// ---------- a phrase of a tune: hear it, wait, sing it. Scored note by note, whatever your tempo.
+const BASE_TEMPO = 0.6;
+function playTune(notes, bs) {
+  const stops = [], timers = notes.map(n => setTimeout(() => stops.push(V.chord([n.midi], Math.max(0.25, n.dur * bs * 0.93))), n.start * bs * 1000));
+  return () => { timers.forEach(clearTimeout); stops.forEach(s => { try { s(); } catch (e) {} }); };
+}
+// Lay the voiced frames over the notes in order, each note at least 3 frames, and report how each one went.
+function alignNotes(trace, notes) {
+  const idx = [], dev = [];
+  trace.forEach((m, k) => { if (m !== null) { idx.push(k); dev.push(m); } });
+  const N = notes.length, F = dev.length, MIN = 3, INF = 1e9;
+  if (F < N * MIN) return null;
+  const cost = (i, f) => { const d = (((dev[f] - notes[i].midi) % 12) + 18) % 12 - 6; return Math.min(Math.abs(d) * 100, 300); };
+  const dp = Array.from({ length: F }, () => Array.from({ length: N }, () => new Array(MIN).fill(INF))), from = Array.from({ length: F }, () => Array.from({ length: N }, () => new Array(MIN).fill(null)));
+  dp[0][0][0] = cost(0, 0);
+  for (let f = 1; f < F; f++) for (let i = 0; i < N; i++) for (let k = 0; k < MIN; k++) {
+    let best = INF, src = null;
+    const stay = dp[f - 1][i][k], prev = k > 0 ? dp[f - 1][i][k - 1] : INF;       // run length so far (k+1, capped at MIN)
+    if (k === MIN - 1 && stay < best) { best = stay; src = [i, k]; }
+    if (k === MIN - 1 && dp[f - 1][i][k - 1] < best) { best = dp[f - 1][i][k - 1]; src = [i, k - 1]; }
+    if (k > 0 && k < MIN - 1 && prev < best) { best = prev; src = [i, k - 1]; }
+    if (k === 0 && i > 0 && dp[f - 1][i - 1][MIN - 1] < best) { best = dp[f - 1][i - 1][MIN - 1]; src = [i - 1, MIN - 1]; }
+    if (src) { dp[f][i][k] = best + cost(i, f); from[f][i][k] = src; }
+  }
+  if (dp[F - 1][N - 1][MIN - 1] >= INF) return null;
+  const seg = new Array(F); let i = N - 1, k = MIN - 1;
+  for (let f = F - 1; f >= 0; f--) { seg[f] = i; const s = from[f][i][k]; if (!s) break; [i, k] = s; }
+  return notes.map((n, j) => {
+    const fr = []; seg.forEach((s, f) => { if (s === j) fr.push(f); });
+    const cents = fr.map(f => Math.round((((dev[f] - n.midi) % 12 + 18) % 12 - 6) * 100));
+    const med = cents.length ? median(cents) : null;
+    return { midi: n.midi, note: noteName(n.midi), frames: fr.length, cents: med, heard: fr.length >= MIN, hit: med !== null && Math.abs(med) <= 50,
+             from: idx[fr[0]] ?? null, to: idx[fr[fr.length - 1]] ?? null };
+  });
+}
+
+async function exTune(item) {
+  const P = item.params, notes = P.notes, last = notes[notes.length - 1], focusIdx = P.focus, attempts = [];
+  let tempo = BASE_TEMPO, line = false;
+  const fast = V.K() < 1 ? 0.4 : 1;
+  const bsOf = () => (60 / P.bpm) / tempo * fast, span = n => (n.start + n.dur);
+  const fnote = focusIdx != null ? notes[focusIdx] : null;
+  ui.stage({ title: P.label, hint: 'Hear it, wait, then sing it from memory. Your tempo can be your own. The first two tries have no line.',
+             chips: [['First note', noteName(notes[0].midi), 'mine'], ...(fnote ? [[`'${P.word}'`, noteName(fnote.midi), 'low']] : [])] });
+  const hearing = () => [{ label: 'Phrase', play: () => playTune(notes, bsOf()), ms: span(last) * bsOf() * 1000, kind: 'both' },
+                         { label: 'First note', midis: [notes[0].midi], kind: 'mine' },
+                         ...(fnote ? [{ label: `'${P.word}' note`, midis: [fnote.midi], kind: 'low' }] : [])];
+  const bounds = ns => [Math.min(...ns.map(n => n.midi)), Math.max(...ns.map(n => n.midi))];
+  for (let n = 1; n <= 6; n++) {
+    ui.hearables(hearing());
+    ui.roll.setTargets([{ midi: notes[0].midi, kind: 'mine', label: 'First note' }]); ui.roll.live(); ui.roll.blind = false;
+    ui.status(`Tempo ${Math.round(tempo * 100)}%. ${line ? 'Line on.' : 'No line.'} Press Start.`, 'info');
+    if (await ui.choose([{ label: 'Start', kind: 'primary' }, { label: 'Skip', kind: 'ghost' }]) === 'Skip') return outcome(item, 'skipped', attempts);
+    ui.hearables(null); ui.coach({ say: 'Listen first.' });
+    const bs = bsOf(), total = span(last) * bs, play = playTune(notes, bs);
+    ui.roll.blind = !line; ui.roll.live();
+    const listen = total + 0.4, go = listen + 3 * V.K(), unsub = (() => {});
+    const clock = sungClock(total * 1.8 + 3, (info, dt, sung, t) => {
+      if (t < listen) return ui.status('Listen…', 'listen');
+      if (t < go) return ui.status(`Hold it in your head… ${Math.ceil(go - t)}`, 'listen');
+      if (sung === null) return ui.status('Sing now!', 'go');
+      const prog = Math.min(notes.length - 1, notes.findIndex((x, i) => i === notes.length - 1 || sung < span(x) * bs * 1.1));
+      if (!line) return ui.status(`Keep going… ${Math.max(0, Math.ceil(total * 1.5 - sung))}`, 'go');
+      ui.roll.setTargets([{ midi: notes[prog].midi, kind: 'mine', label: 'Now' }, ...(notes[prog + 1] ? [{ midi: notes[prog + 1].midi, kind: 'low', label: 'Next', dim: true }] : [])]);
+      return ui.status(nudge(info.m === null ? null : centsFrom(info.m, notes[prog].midi)), 'go');
+    }, { startAfter: go, maxWait: go + 14 * V.K() });
+    const rec = await V.record({ maxSeconds: go + 60, onFrame: clock });
+    play(); ui.roll.blind = false;
+    const onset = Math.max(0, (clock.onset() ?? go) - 0.15), sung = rec.samples.subarray(Math.floor(onset * rec.rate));
+    const trace = midiTrack(sung, rec.rate, V.gate), per = alignNotes(trace, notes);
+    ui.roll.freeze(trace);
+    const heardAny = !!per, hits = per ? per.filter(x => x.hit).length : 0, share = per ? hits / notes.length : 0;
+    const fo = per && focusIdx != null ? per[focusIdx] : null;
+    let focus = null;
+    if (fo && fo.heard) {
+      const hz = 1 / (1000 / 50 / 1000);                              // one trace frame is 50 ms
+      const part = sung.subarray(Math.floor(fo.from * 0.05 * rec.rate), Math.floor((fo.to + 1) * 0.05 * rec.rate));
+      focus = { note: fo.note, hit: fo.hit, cents: fo.cents, held_s: +(fo.frames * 0.05).toFixed(2), expected_s: +(fnote.dur * bs).toFixed(2), ...compact(takeFeatures(part, rec.rate, fnote.midi, V.gate)) };
+    }
+    const hit = heardAny && share >= 0.75 && (focusIdx == null || !!fo?.hit);
+    const a = { tempo, line, hit, heard: heardAny, share, first_try: n === 1, notes: (per || []).map(x => ({ midi: x.midi, note: x.note, heard: x.heard, cents: x.cents, hit: x.hit })), focus };
+    attempts.push(a);
+    ui.status(!heardAny ? "I couldn't hear enough of you." : `${hit ? '✓ ' : ''}${hits} of ${notes.length} notes on target${fo ? `. '${P.word}': ${fo.hit ? 'on it' : fo.heard ? `${Math.abs(fo.cents)} cents ${way(fo.cents)}` : 'not heard'}` : ''}.`, hit ? 'good' : 'bad');
+    const coached = coachOn(item, a, { samples: sung, rate: rec.rate }, `try${n}`, n);
+    if (hit) {
+      await coached;
+      if (tempo < 1) { tempo = Math.min(1, tempo + 0.2); ui.status(`✓ Next try is a bit faster: ${Math.round(tempo * 100)}%.`, 'good'); }
+      else return outcome(item, 'hit', attempts);
+      if (attempts.filter(x => x.hit).length >= 2 && tempo >= 0.99) return outcome(item, 'hit', attempts);
+      if (await ui.choose([{ label: 'Go again, faster', kind: 'primary' }, { label: "That's enough", kind: 'ghost' }]) !== 'Go again, faster') return outcome(item, 'hit', attempts);
+      continue;
+    }
+    ui.hearables(hearing());
+    const opts = [...(!line ? ['Show me the line'] : []), 'Try again', ...(fnote ? [`Practise '${P.word}' with the guide`] : []), ...(tempo > 0.45 ? ['Slower'] : []), { label: 'Skip', kind: 'ghost' }];
+    const pick = await ui.choose(opts); ui.hearables(null);
+    if (pick === 'Skip') return outcome(item, 'skipped', attempts);
+    if (pick === 'Show me the line') line = true;
+    if (pick === 'Slower') tempo = Math.max(0.4, tempo - 0.15);
+    if (pick.startsWith('Practise')) await guided(fnote.midi);
+    if (n >= 2) line = line || attempts.filter(x => !x.hit).length >= 3;
+  }
+  return outcome(item, 'missed', attempts);
+}
+
+const EXERCISES = { tune: exTune, siren: exSiren, match: exMatch, steady: exSteady, onset: exOnset, scale: exScale, harmony: exHarmony };
