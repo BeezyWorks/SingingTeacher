@@ -64,6 +64,7 @@ class Roll {
     const { g, c, d } = this, W = c.width, H = c.height, G = this.game, per = H / G.span, X0 = 48 * d, bx = X0 + 0.25 * (W - X0);
     const ts = G.time(), pps = (W - bx) / 4, y = m => H / 2 - (m - G.centre) * per, now = performance.now(), dt = Math.min(0.1, (now - (this.last || now)) / 1000);
     this.last = now;
+    if (G.final) { const lp = this.hist.findLast(p => p.m !== null && now - p.t < 400); if (lp) { G.bird = lp.m - 12 * Math.round((lp.m - G.centre) / 12); G.silent = 0; } }
     g.clearRect(0, 0, W, H);
     g.font = `${11 * d}px ui-rounded, system-ui`; g.textBaseline = 'middle';
     for (let k = Math.floor(G.centre - G.span / 2); k <= Math.ceil(G.centre + G.span / 2); k++) {
@@ -96,6 +97,24 @@ class Roll {
       g.fillText(String(Math.ceil(-ts)), (W + X0) / 2, H / 2); g.textAlign = 'left'; }
   }
 
+  // What you are singing right now: a pale trail of the last few seconds ending in a dot and a "note +cents" label.
+  // `fold` keeps an octave-off voice on screen. Paler than a recorded take so the two cannot be confused.
+  ambient(y, X0, W, d, centre) {
+    const g = this.g, now = performance.now(), pps = (W - X0 - 14 * d) / 4, fold = m => m - 12 * Math.round((m - centre) / 12);
+    g.lineJoin = g.lineCap = 'round'; g.lineWidth = 3 * d; g.strokeStyle = 'rgba(199,204,242,.7)'; g.beginPath(); let pen = false;
+    for (const p of this.hist) {
+      const age = now - p.t; if (age > 4000 || p.m === null) { pen = false; continue; }
+      const x = W - 14 * d - age / 1000 * pps; pen ? g.lineTo(x, y(fold(p.m))) : g.moveTo(x, y(fold(p.m))); pen = true;
+    }
+    g.stroke();
+    const last = this.hist.findLast(p => p.m !== null && now - p.t < 400);
+    if (!last) return;
+    const cents = Math.round((last.m - Math.round(last.m)) * 100), label = `${noteName(last.m)} ${cents >= 0 ? '+' : ''}${cents}¢`, ly = y(fold(last.m));
+    g.fillStyle = '#c7ccf2'; g.beginPath(); g.arc(W - 14 * d, ly, 6 * d, 0, 7); g.fill();
+    g.font = `600 ${12 * d}px ui-rounded, system-ui`; const w = g.measureText(label).width + 16 * d;
+    g.fillStyle = 'rgba(14,16,32,.88)'; g.beginPath(); g.roundRect(W - 26 * d - w, ly - 12 * d, w, 24 * d, 12 * d); g.fill();
+    g.fillStyle = '#e4e7ff'; g.textBaseline = 'middle'; g.textAlign = 'left'; g.fillText(label, W - 18 * d - w, ly);
+  }
   // The whole line laid out in time: every note you are meant to sing as a bar, your voice drawn over it, results coloured afterwards.
   drawScore() {
     const { g, c, d } = this, W = c.width, H = c.height, S = this.score, per = H / S.span, X0 = 48 * d, plot = W - X0 - 14 * d;
@@ -123,6 +142,7 @@ class Roll {
     g.beginPath(); let pen = false, prev = -1;
     for (const p of S.trace) { if (p.m === null || p.t - prev > 0.3) pen = false; prev = p.t; if (p.m === null) continue; pen ? g.lineTo(x(p.t), y(p.m)) : g.moveTo(x(p.t), y(p.m)); pen = true; }
     g.stroke(); g.shadowBlur = 0;
+    if (S.cursor === null) this.ambient(y, X0, W, d, S.centre);
     if (S.cursor !== null) { g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = d; g.beginPath(); g.moveTo(x(S.cursor), 0); g.lineTo(x(S.cursor), H); g.stroke(); }
   }
 }

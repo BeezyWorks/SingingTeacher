@@ -345,16 +345,16 @@ async function exTune(item) {
                          { label: 'First note', midis: [notes[0].midi], kind: 'mine' },
                          ...(fnote ? [{ label: `'${P.word}' note`, midis: [fnote.midi], kind: 'low' }] : [])];
   const view = () => { roll.live(); roll.blind = false;
-    return roll.score = { notes, bs: bsOf(), focus: focusIdx, word: P.word, span: Math.max(12, hi - lo + 5), centre: (hi + lo) / 2, horizon: span(last) * bsOf() * 1.15, cursor: null, trace: [], results: [], hidden: blind }; };
+    return roll.score = { notes, bs: bsOf(), focus: focusIdx, word: P.word, span: Math.max(12, hi - lo + 5), centre: (hi + lo) / 2, horizon: span(last) * bsOf() * 1.15, cursor: null, trace: [], results: [], hidden: false }; };
   while (tries < 12) {
     const S = view();
     ui.hearables(hearing());
-    ui.status(`Tempo ${Math.round(tempo * 100)}%. ${blind ? 'Line hidden.' : 'Line shown.'} Press Start.`, 'info');
+    ui.status(`Tempo ${Math.round(tempo * 100)}%. ${blind ? 'The line hides while you sing.' : 'Line shown.'} Press Start, or just sing to see your note.`, 'info');
     const go = auto ? 'Start' : await ui.choose([{ label: 'Start', kind: 'primary' }, { label: blind ? 'Show the line' : 'Hide the line (a challenge)', kind: 'ghost' }, { label: 'Skip', kind: 'ghost' }]);
     auto = false;
     if (go === 'Skip') return outcome(item, attempts.some(a => a.hit) ? 'hit' : 'skipped', attempts);
     if (go !== 'Start') { blind = !blind; continue; }
-    tries++; ui.hearables(null); ui.coach({ say: quick ? 'Again. First note, then go.' : 'Listen first.' });
+    tries++; S.hidden = blind; ui.hearables(null); ui.coach({ say: quick ? 'Again. First note, then go.' : 'Listen first.' });
     const bs = bsOf(), total = span(last) * bs, fast1 = quick;
     const play = fast1 ? (V.chord([notes[0].midi], 1.0), () => {}) : playTune(notes, bs);
     const listen = fast1 ? 1.0 : total + 0.4, goAt = fast1 ? 1.3 : listen + 3 * V.K();
