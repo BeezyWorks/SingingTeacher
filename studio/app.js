@@ -36,7 +36,21 @@ async function home() {
   } else voice.append(h('p', { class: 'mute', text: 'Nothing yet: it learns as you practise.' }));
   const foot = h('p', { class: 'mute small', text: `${app.state.month_spend ? `About $${app.state.month_spend.toFixed(2)} spent on the coach this month.  ` : ''}` },
     h('a', { href: '/lessons.html', text: 'Older lessons', style: 'color:inherit' }));
-  ui.mount(planCard, h('h3', { text: 'Your skills', style: 'margin-top:22px' }), skills, voice, foot);
+  const practice = practiceCard(app.state.menu || []);
+  ui.mount(planCard, practice, h('h3', { text: 'Your skills', style: 'margin-top:22px' }), skills, voice, foot);
+}
+// Anything on the menu, any time, with no plan: one exercise per session.
+const GROUPS = [['Songs', i => i.id.startsWith('song-') && i.type === 'tune'], ['Pitch games', i => i.type === 'game'],
+                ['Single notes', i => i.type === 'match'], ['Holds and starts', i => i.type === 'steady' || i.type === 'onset'],
+                ['Warm-ups and scales', i => i.type === 'siren' || i.type === 'scale'], ['Harmony', i => i.type === 'harmony']];
+function practiceCard(menu) {
+  const card = h('section', { class: 'card' }, h('h3', { text: 'Practise on your own' }), h('p', { class: 'mute small', text: 'Pick anything, any time. No plan needed.' }));
+  for (const [name, test] of GROUPS) {
+    const items = menu.filter(test); if (!items.length) continue;
+    card.append(h('details', { class: 'group' }, h('summary', { text: `${name} (${items.length})` }),
+      h('div', { class: 'list' }, items.map(it => h('button', { class: 'btn ghost pick', title: it.reason, text: it.title, onclick: () => runLesson({ intro: '', items: [{ ...it, coach_note: it.reason }] }) })))));
+  }
+  return card;
 }
 async function makePlan() {
   ui.mount(h('section', { class: 'card hero' }, h('h3', { text: 'Voice coach' }), h('h1', { text: 'Planning today\'s lesson' }), h('p', { class: 'thinking', text: 'Looking at what has been easy and what has been hard' })));

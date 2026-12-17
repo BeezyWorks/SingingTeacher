@@ -66,3 +66,10 @@ canvas#roll{display:block;width:100%;height:310px;border-radius:16px;background:
 select{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px}
 .gain{color:var(--good);font-weight:800}
 @media (max-width:560px){h1{font-size:25px}canvas#roll{height:250px}.card{padding:16px}}
+
+details.group{border-top:1px solid var(--line);padding:10px 0}
+details.group summary{cursor:pointer;font-weight:700;list-style:none}
+details.group summary::before{content:'▸';display:inline-block;width:1.2em;color:var(--mute)}
+details.group[open] summary::before{content:'▾'}
+.list{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.btn.pick{text-align:left;font-weight:600;font-size:15px;padding:9px 14px}

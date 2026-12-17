@@ -320,7 +320,8 @@ class Handler(BaseHTTPRequestHandler):
         today = state.get("today")
         return {"studio": studio.view(state), "learner": lp, "home": home, "range": rng,
                 "plan": today["plan"] if today and today["date"] == time.strftime("%Y-%m-%d") else None,
-                "month_spend": studio.month_spend(state), "has_key": bool(key())}
+                "month_spend": studio.month_spend(state), "has_key": bool(key()),
+                "menu": studio.menu(lp, home, rng, state, tunes.load_all(ROOT)) + [studio.WARMUP]}
 
     def api_plan(self, body):
         state, lp, home, rng = studio_state()
