@@ -163,13 +163,16 @@ NOTES_RULE = (" Note names carry octave numbers (C4 is middle C): quote a note e
 
 def goal_text(state):
     prog = studio.item_progress(ROOT)
-    if not prog:
-        song = "\nThe student's song goal: sing 'thyme' (the held last note of the second line) in Scarborough Fair reliably. They have not tried the song exercises yet."
-    else:
-        song = "\nThe student's song goal: sing 'thyme' (the held last note of the second line) in Scarborough Fair reliably. Progress per exercise: " + json.dumps(prog)
-    return (song + " Build toward it as a progression across lessons: the note alone, then the step into it, then holding it, then the line in context, "
-            "then the whole tune. Put the song exercises after a warm-up, include at most 2 or 3 of them today, and move on to the next stage only "
-            "when the progress shows the earlier one is solid; if a stage keeps failing, go back a stage and say why.")
+    goals = []
+    for t in tunes.load_all(ROOT):
+        f = t.get("focus")
+        goals.append(f"sing '{f['word']}' (the held last note of line {f['phrase'] + 1}) in {t['title']} reliably" if f else f"learn {t['title']} line by line, then sing it through")
+    if not goals:
+        return ""
+    song = "\nThe student's song goals: " + "; ".join(goals) + ". " + ("Progress per exercise: " + json.dumps(prog) if prog else "They have not tried the song exercises yet.")
+    return (song + " Build toward each as a progression across lessons: for a hard note, the note alone, then the step into it, then holding it, then the line in context; "
+            "then whole tunes line by line. Put song exercises after a warm-up, at most 2 or 3 of them today, and move on only when the progress shows the "
+            "earlier stage is solid; if a stage keeps failing, go back a stage and say why.")
 
 
 def teacher(folder, profile):

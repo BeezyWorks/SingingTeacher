@@ -124,7 +124,14 @@ def song_items(t, lp, home, rng, state):
     easy = (lp.get("start_with") or {}).get("easiest_notes") or []
     shift = tune_shift(t, state, rng, easy, home)
     notes = tunelib.shifted(t, shift)
-    f = t["focus"]; fi = f["index"]; fnote = notes[fi]["midi"]; word = f["word"]
+    f = t["focus"]
+    if f is None:
+        return [{"id": f"song-{t['id']}-p{k + 1}", "type": "tune", "skill": "song", "minutes": 3,
+                 "params": {"tune": t["id"], "bpm": t["bpm"], "shift": shift, "word": None, "focus": None, "label": p["label"],
+                            "notes": [{**n, "start": round(n["start"] - notes[p["from"]]["start"], 3)} for n in notes[p["from"]:p["to"]]]},
+                 "title": f"{t['title']}: {p['label'].lower()}", "reason": f"line {k + 1} of {len(t['phrases'])} of {t['title']}, {len(notes[p['from']:p['to']])} notes"}
+                for k, p in enumerate(t["phrases"])]
+    fi = f["index"]; fnote = notes[fi]["midi"]; word = f["word"]
     ph = t["phrases"][f["phrase"]]
     rel = lambda a, b: [{**n, "start": round(n["start"] - notes[a]["start"], 3)} for n in notes[a:b]]
     common = {"tune": t["id"], "bpm": t["bpm"], "shift": shift}
